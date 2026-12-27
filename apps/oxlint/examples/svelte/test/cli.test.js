@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const cli = fileURLToPath(new URL("../../../dist/cli.js", import.meta.url));
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-function fixture(t, files, rules, typed = false, mapped = false) {
+function fixture(t, files, rules, typed = false, mapped = false, settings = {}) {
   const cwd = mkdtempSync(join(root, "test-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const put = (file, text) => writeFileSync(join(cwd, file), text);
@@ -37,6 +37,7 @@ function fixture(t, files, rules, typed = false, mapped = false) {
       jsPlugins: ["eslint-plugin-svelte", ...(typed ? ["../checks.js"] : [])],
       plugins: ["typescript"],
       categories: { correctness: "off" },
+      settings,
       rules,
     }),
   );
@@ -322,3 +323,119 @@ Promise.resolve(1);`,
     );
   },
 );
+
+test("Svelte processor tracks used directives, reports stale ones and honors ignoreWarnings", (t) => {
+  const f = fixture(
+    t,
+    {
+      "Used.svelte":
+        "<!-- eslint-disable-next-line svelte/no-at-html-tags -->\n{@html x}\n{@html y}",
+      "Stale.svelte": "<!-- eslint-disable-next-line svelte/no-at-html-tags -->\n<p>{value}</p>",
+      "Other.svelte": "{@debug item}",
+    },
+    {
+      "svelte/system": "error",
+      "svelte/comment-directive": ["error", { reportUnusedDisableDirectives: true }],
+      "svelte/no-at-html-tags": "error",
+      "svelte/no-at-debug-tags": "warn",
+    },
+    false,
+    false,
+    { svelte: { ignoreWarnings: ["svelte/no-at-debug-tags"] } },
+  );
+  assert.deepEqual(
+    f
+      .run()
+      .map((d) => [d.filename, d.code, d.labels[0]?.span.line])
+      .sort(),
+    [
+      ["Stale.svelte", "svelte(comment-directive)", 1],
+      ["Used.svelte", "svelte(no-at-html-tags)", 3],
+    ],
+  );
+});
+test(
+  "native typed Svelte contracts preserve real unsafety and real constant conditions",
+  { skip: !process.env.OXLINT_TSGOLINT_PATH },
+  (t) => {
+    const files = {
+      "App.svelte": `<script lang="ts">
+let { value }: { value: string } = $props();
+/* 🐢 */ const unsafe: string = JSON.parse(value);
+</script>{unsafe}`,
+      "Mutable.svelte.ts": `let open = $state(false);
+ export const label = $derived(open ? "Close":"Open");
+ export const immediate = open ? 1:0;
+ export function toggle(){open=!open}
+ const locked=false;
+ export const constant=$derived(locked?1:0);`,
+      "Shadow.svelte.ts": `function $props(): any { return {}; }
+ export const {danger}: {danger:string} = $props();`,
+      "Bad.svelte": `<script lang="ts">
+ let { name = JSON.parse("null") }: {name?:string}=$props();
+ </script>{name}`,
+      "Empty.svelte": "",
+      "Markup.svelte": "🐢{@html raw}",
+    };
+    const f = fixture(
+      t,
+      files,
+      {
+        "typescript/no-unsafe-assignment": "error",
+        "typescript/no-unnecessary-condition": "error",
+        "svelte/no-at-html-tags": "error",
+      },
+      false,
+      true,
+    );
+    const reports = f.run("--type-aware", "--run-external-code");
+    assert.deepEqual(
+      reports
+        .map((d) => {
+          const { offset, length, line } = d.labels[0].span;
+          return [
+            d.filename,
+            d.code,
+            line,
+            Buffer.from(files[d.filename])
+              .subarray(offset, offset + length)
+              .toString(),
+          ];
+        })
+        .sort(),
+      [
+        ["App.svelte", "typescript(no-unsafe-assignment)", 3, "unsafe: string = JSON.parse(value)"],
+        ["Bad.svelte", "typescript(no-unsafe-assignment)", 2, 'name = JSON.parse("null")'],
+        ["Markup.svelte", "svelte(no-at-html-tags)", 1, "{@html raw}"],
+        ["Mutable.svelte.ts", "typescript(no-unnecessary-condition)", 3, "open"],
+        ["Mutable.svelte.ts", "typescript(no-unnecessary-condition)", 6, "locked"],
+        [
+          "Shadow.svelte.ts",
+          "typescript(no-unsafe-assignment)",
+          2,
+          "{danger}: {danger:string} = $props()",
+        ],
+      ].sort(),
+    );
+  },
+);
+
+test("native expression checks visit template binding defaults and keys", (t) => {
+  const f = fixture(
+    t,
+    {
+      "Pattern.svelte": `{#snippet show({a = x == 1})}{a}{/snippet}
+{#each rows as {b = y == 2} (b)}{b}{/each}
+{#await data then [v = z == 3]}{v}{/await}
+{#if ok}{@const {[k == 4]: n = w == 5} = value}{n}{/if}`,
+    },
+    { eqeqeq: "error" },
+  );
+  assert.deepEqual(
+    f
+      .run()
+      .map((d) => [d.code, d.labels[0].span.line])
+      .sort(),
+    [1, 2, 3, 4, 4].map((line) => ["eslint(eqeqeq)", line]),
+  );
+});

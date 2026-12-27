@@ -1,3 +1,4 @@
+import { parseWithProgram } from "./program.js";
 import parser from "@typescript-eslint/parser";
 import { parseForESLint, VisitorKeys } from "svelte-eslint-parser";
 
@@ -81,7 +82,22 @@ function expressions(ast) {
   const ranges = [];
   function visit(node) {
     if (!node || node.type === "SvelteScriptElement" || node.type === "SvelteStyleElement") return;
+    // Computed keys and defaults in each, await, snippet and const
+    // patterns evaluate in the template even when the pattern binds names.
+    if (node.type === "ObjectPattern") return node.properties.forEach(visit);
+    if (node.type === "ArrayPattern") return node.elements.forEach(visit);
+    if (node.type === "RestElement") return visit(node.argument);
+    if (node.type === "Property") {
+      if (node.computed) ranges.push(node.key.range);
+      return visit(node.value);
+    }
+    if (node.type === "AssignmentPattern") {
+      visit(node.left);
+      ranges.push(node.right.range);
+      return;
+    }
     if (node.type === "VariableDeclarator") {
+      visit(node.id);
       if (node.init) ranges.push(node.init.range);
       return;
     }
@@ -112,19 +128,23 @@ export default {
   defaultFiles: [".svelte", ".svelte.ts", ".svelte.js"],
   visitorKeys: { nodes },
   parse(filePath, sourceText, options) {
-    return parseForESLint(sourceText, {
+    const settings = {
       filePath,
       parser,
       sourceType: "module",
       ecmaVersion: "latest",
       svelteFeatures: { runes: true },
       extraFileExtensions: [".svelte"],
-      projectService: options?.projectService ?? false,
       tsconfigRootDir: process.cwd(),
       loc: true,
       range: true,
       tokens: true,
       comment: true,
+    };
+    if (options?.program) return parseWithProgram(sourceText, settings, options.program);
+    return parseForESLint(sourceText, {
+      ...settings,
+      projectService: options?.projectService ?? false,
     });
   },
   load(filePath, parsed) {
@@ -132,6 +152,7 @@ export default {
     const component = filePath.endsWith(".svelte");
     return {
       languageId: "svelte",
+      diagnosticProcessor: component ? "svelte" : undefined,
       isESTree: true,
       transform: null,
       ast,
