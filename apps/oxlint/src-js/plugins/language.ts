@@ -16,6 +16,7 @@ import {
 } from "./language_visitor.ts";
 import { registeredRules } from "./load.ts";
 import { allOptions, DEFAULT_OPTIONS_ID } from "./options.ts";
+import { getLineColumnFromOffset } from "./location.ts";
 import { diagnostics } from "./report.ts";
 import { setSettingsForFile } from "./settings.ts";
 import { setupSourceTextForLanguageFile } from "./source_code.ts";
@@ -431,70 +432,137 @@ function lintLanguageFileImpl(
 
   debugAssertIsNonNull(allOptions, "`allOptions` should be initialized");
 
-  // The order rules run in is indeterminate.
-  // To make order predictable in tests, in debug builds, sort rules by ID in ascending order.
-  let ruleIndexes: number[] | undefined;
-  if (DEBUG) {
-    const rules = ruleIds.map((ruleId, index) => ({ ruleId, optionsId: optionsIds[index], index }));
-    rules.sort((rule1, rule2) => rule1.ruleId - rule2.ruleId);
-    ruleIds = rules.map((rule) => rule.ruleId);
-    optionsIds = rules.map((rule) => rule.optionsId);
-    ruleIndexes = rules.map((rule) => rule.index);
-  }
-
-  // Call `create` of all rules before walking the syntax tree.
-  // Some rules depend on this. For example, `defineTemplateBodyVisitor` of `vue-eslint-parser` walks the template
-  // at `Program:exit` of the first rule that calls it, for the template visitors of all rules.
-  for (let i = 0, len = ruleIds.length; i < len; i++) {
-    const ruleId = ruleIds[i];
-    debugAssert(ruleId < registeredRules.length, "Rule ID out of bounds");
-    const ruleDetails = registeredRules[ruleId];
-
-    const ruleIndex = DEBUG ? ruleIndexes![i] : i;
-    ruleDetails.ruleIndex = ruleIndex;
-    let timing: RuleTiming | undefined;
-    if (timings !== null) {
-      timing = { ruleIndex, durationMs: 0, calls: 0 };
-      timings.push(timing);
+  const finish = beginFilter(loaded.diagnosticProcessor, filePath, sourceText, ruleIds);
+  let success = false;
+  try {
+    // The order rules run in is indeterminate.
+    // To make order predictable in tests, in debug builds, sort rules by ID in ascending order.
+    let ruleIndexes: number[] | undefined;
+    if (DEBUG) {
+      const rules = ruleIds.map((ruleId, index) => ({
+        ruleId,
+        optionsId: optionsIds[index],
+        index,
+      }));
+      rules.sort((rule1, rule2) => rule1.ruleId - rule2.ruleId);
+      ruleIds = rules.map((rule) => rule.ruleId);
+      optionsIds = rules.map((rule) => rule.optionsId);
+      ruleIndexes = rules.map((rule) => rule.index);
     }
 
-    const optionsId = optionsIds[i];
-    debugAssert(optionsId < allOptions.length, "Options ID out of bounds");
-    OPTIONS_DESCRIPTOR.value =
-      optionsId === DEFAULT_OPTIONS_ID ? ruleDetails.defaultOptions : allOptions[optionsId];
-    Object.defineProperty(ruleDetails.context, "options", OPTIONS_DESCRIPTOR);
+    // Call `create` of all rules before walking the syntax tree.
+    // Some rules depend on this. For example, `defineTemplateBodyVisitor` of `vue-eslint-parser` walks the template
+    // at `Program:exit` of the first rule that calls it, for the template visitors of all rules.
+    for (let i = 0, len = ruleIds.length; i < len; i++) {
+      const ruleId = ruleIds[i];
+      debugAssert(ruleId < registeredRules.length, "Rule ID out of bounds");
+      const ruleDetails = registeredRules[ruleId];
 
-    let visitor: unknown = ruleDetails.visitor;
-    if (visitor === null) {
-      // Rule defined with `create` method
-      debugAssertIsNonNull(ruleDetails.rule.create);
-      visitor =
-        timing === undefined
-          ? ruleDetails.rule.create(ruleDetails.context)
-          : timeCall(timing, () => ruleDetails.rule.create!(ruleDetails.context));
-    } else {
-      // Rule defined with `createOnce` method
-      const { beforeHook, afterHook } = ruleDetails;
-      if (beforeHook !== null) {
-        const shouldRun = timing === undefined ? beforeHook() : timeCall(timing, beforeHook);
-        if (shouldRun === false) continue;
+      const ruleIndex = DEBUG ? ruleIndexes![i] : i;
+      ruleDetails.ruleIndex = ruleIndex;
+      let timing: RuleTiming | undefined;
+      if (timings !== null) {
+        timing = { ruleIndex, durationMs: 0, calls: 0 };
+        timings.push(timing);
       }
-      if (afterHook !== null) {
-        afterHooks.push(timing === undefined ? afterHook : wrapTimedFunction(afterHook, timing));
+
+      const optionsId = optionsIds[i];
+      debugAssert(optionsId < allOptions.length, "Options ID out of bounds");
+      OPTIONS_DESCRIPTOR.value =
+        optionsId === DEFAULT_OPTIONS_ID ? ruleDetails.defaultOptions : allOptions[optionsId];
+      Object.defineProperty(ruleDetails.context, "options", OPTIONS_DESCRIPTOR);
+
+      let visitor: unknown = ruleDetails.visitor;
+      if (visitor === null) {
+        // Rule defined with `create` method
+        debugAssertIsNonNull(ruleDetails.rule.create);
+        visitor =
+          timing === undefined
+            ? ruleDetails.rule.create(ruleDetails.context)
+            : timeCall(timing, () => ruleDetails.rule.create!(ruleDetails.context));
+      } else {
+        // Rule defined with `createOnce` method
+        const { beforeHook, afterHook } = ruleDetails;
+        if (beforeHook !== null) {
+          const shouldRun = timing === undefined ? beforeHook() : timeCall(timing, beforeHook);
+          if (shouldRun === false) continue;
+        }
+        if (afterHook !== null) {
+          afterHooks.push(timing === undefined ? afterHook : wrapTimedFunction(afterHook, timing));
+        }
       }
+
+      addLanguageVisitor(visitor as Record<string, unknown>, timing);
     }
 
-    addLanguageVisitor(visitor as Record<string, unknown>, timing);
-  }
+    if (!isLanguageVisitorEmpty()) {
+      debugAssertIsNonNull(languageFile);
+      walkLanguageAst(loaded.ast, keys);
+    }
 
-  if (!isLanguageVisitorEmpty()) {
-    debugAssertIsNonNull(languageFile);
-    walkLanguageAst(loaded.ast, keys);
+    runAfterHooks(true);
+    success = true;
+  } finally {
+    finish?.(success);
   }
-
-  runAfterHooks(true);
 
   return { markupReferences, markupComments, expressionRanges, resolvedScriptReferences };
+}
+
+interface FilterMessage {
+  ruleId: string;
+  line: number;
+  column: number;
+}
+
+interface FilterProcessor {
+  preprocess(source: string, path: string): unknown[];
+  postprocess(groups: FilterMessage[][], path: string): FilterMessage[];
+}
+
+/**
+ * Use the processor from the same plugin instance as the rules so they
+ * can share per-file state. Only identity input and filtering are supported.
+ * Original diagnostics retain their ranges, edits and suggestions.
+ */
+function beginFilter(name: string | undefined, path: string, source: string, ruleIds: number[]) {
+  if (!name) return;
+  const owner = ruleIds
+    .map((id) => registeredRules[id])
+    .find((rule) => rule.context.id.startsWith(name + "/"));
+  if (!owner) return;
+  const plugin = owner.plugin as { processors?: Record<string, FilterProcessor> };
+  const processor = plugin.processors?.[name];
+  if (!processor) throw new TypeError("Missing language diagnostic processor " + name);
+  const blocks = processor.preprocess(source, path);
+  if (blocks.length !== 1 || blocks[0] !== source) {
+    processor.postprocess([[]], path);
+    throw new TypeError("Language diagnostic processors cannot transform source text");
+  }
+  return (success: boolean) => {
+    if (!success) {
+      processor.postprocess([[]], path);
+      return;
+    }
+    const messages = diagnostics.map((report) => {
+      const { line, column } = getLineColumnFromOffset(report.start);
+      return {
+        ruleId: registeredRules[ruleIds[report.ruleIndex]].context.id,
+        line,
+        column: column + 1,
+      };
+    });
+    const filtered = processor.postprocess([messages], path);
+    const keep = new Set(filtered);
+    if (keep.size !== filtered.length || messages.filter((m) => keep.has(m)).length !== keep.size) {
+      throw new TypeError("Language diagnostic processors may only filter reports");
+    }
+    let count = 0;
+    for (let i = 0; i < messages.length; i++) {
+      if (keep.has(messages[i])) diagnostics[count++] = diagnostics[i];
+    }
+    diagnostics.length = count;
+  };
 }
 
 /**

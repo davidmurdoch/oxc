@@ -172,6 +172,8 @@ export interface LoadedLanguageFile {
   markupReferences?: MarkupReference[];
   /** The plugin resolves all cross-script uses, including those between distinct scopes. */
   resolvedScriptReferences?: boolean;
+  /** Name of a filter-only processor on the active JS rule plugin. */
+  diagnosticProcessor?: string;
   /** Comments in the markup. */
   markupComments?: MarkupComment[];
   /** Disjoint ranges of authored JS/TS expressions, in UTF-16 source order. */

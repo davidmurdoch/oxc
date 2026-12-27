@@ -53,6 +53,7 @@ export type RuleDetails = CreateRuleDetails | CreateOnceRuleDetails;
 interface RuleDetailsBase {
   // Static properties of the rule
   readonly context: Context;
+  readonly plugin: Plugin;
   readonly isFixable: boolean;
   readonly hasSuggestions: boolean;
   readonly messages: Readonly<Record<string, string>> | null;
@@ -270,6 +271,7 @@ export function registerPlugin(
 
     // Create `RuleDetails` object for rule.
     const ruleDetails: RuleDetails = {
+      plugin,
       rule: rule as CreateRule, // Could also be `CreateOnceRule`, but just to satisfy type checker
       context: null!, // Filled in below
       isFixable,
