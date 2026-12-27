@@ -1,0 +1,189 @@
+// A single successful CLI invocation is the unit of reuse. No per-file
+// hits: changing one exported type can invalidate any consumer.
+import { createHash, randomUUID } from "node:crypto";
+import {
+  closeSync,
+  openSync,
+  readSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+  mkdirSync,
+  renameSync,
+} from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { parseArgs } from "node:util";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const adapter = dirname(fileURLToPath(import.meta.url));
+const dist = resolve(adapter, "../../dist");
+const cli = join(dist, "cli.js");
+const cwd = process.cwd();
+const { values, positionals: files } = parseArgs({
+  allowPositionals: true,
+  options: {
+    config: { type: "string", short: "c" },
+    input: { type: "string", multiple: true, default: [] },
+    "type-aware": { type: "boolean" },
+    "run-external-code": { type: "boolean" },
+    cache: { type: "string" },
+  },
+});
+if (
+  !values.config ||
+  !files.length ||
+  files.some((file) => file.startsWith("-") || !statSync(file).isFile())
+)
+  throw new Error("Pass -c CONFIG and an explicit list of files");
+const flags = ["--threads=2", "-c", values.config, "-f", "json"];
+for (const flag of ["type-aware", "run-external-code"]) if (values[flag]) flags.push("--" + flag);
+const args = [cli, ...flags, "--", ...files];
+const env = Object.entries(process.env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+const invocation = JSON.stringify([
+  process.version,
+  process.platform,
+  process.arch,
+  process.execArgv,
+  cwd,
+  args,
+  env,
+]);
+const roots = [cwd, adapter, dist, process.execPath, values.config, ...values.input];
+for (const key of ["TSRS_BINARY", "OXLINT_TSGOLINT_PATH"])
+  if (process.env[key]) roots.push(process.env[key]);
+const cache = resolve(
+  values.cache ??
+    join(homedir(), ".cache", "oxlint-svelte", createHash("sha256").update(cwd).digest("hex")),
+);
+const within = (root, file) => root === file || file.startsWith(root + sep);
+const canon = roots.map((root) => realpathSync(root));
+if (canon.some((root) => within(root, cache)))
+  throw new Error("Store the result cache outside input trees");
+if (files.some((f) => !canon.some((root) => within(root, realpathSync(f)))))
+  throw new Error("Input file outside the project and declared roots");
+
+function fingerprint() {
+  const hash = createHash("sha256").update(invocation);
+  const seen = new Set();
+  const buffer = Buffer.allocUnsafe(256 * 1024);
+  function visit(path, kind) {
+    if (seen.has(path)) return;
+    seen.add(path);
+    hash.update(JSON.stringify(path));
+    if (kind.isSymbolicLink()) {
+      hash.update("L" + JSON.stringify(readlinkSync(path)));
+      let target;
+      try {
+        target = realpathSync(path);
+      } catch (error) {
+        if (error.code === "ENOENT") return;
+        throw error;
+      }
+      if (!canon.some((root) => within(root, target)))
+        throw new Error("Declare external symlink destination with --input: " + target);
+      return;
+    }
+    if (kind.isDirectory()) {
+      hash.update("D");
+      const children = readdirSync(path, { withFileTypes: true }).sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+      );
+      for (const child of children) visit(join(path, child.name), child);
+      return;
+    }
+    if (!kind.isFile()) throw new Error("Non-file in snapshot: " + path);
+    const fd = openSync(path, "r");
+    const content = createHash("sha256");
+    try {
+      for (;;) {
+        const n = readSync(fd, buffer);
+        if (!n) break;
+        content.update(buffer.subarray(0, n));
+      }
+    } finally {
+      closeSync(fd);
+    }
+    hash.update("F").update(content.digest());
+  }
+  for (const root of canon) visit(root, statSync(root));
+  return hash.digest("hex");
+}
+
+// Cache only closed, explicit projects. Static plugin paths must be covered
+// even if they point outside the project and have no link inside it.
+const config = JSON.parse(readFileSync(values.config, "utf8"));
+if (config.extends?.length) throw new Error("Flatten the config before caching");
+for (const plugin of [...(config.jsPlugins ?? []), ...(config.languagePlugins ?? [])]) {
+  const path = typeof plugin === "string" ? plugin : plugin.name;
+  if (path.startsWith(".") || path.startsWith("/")) {
+    const resolved = realpathSync(resolve(dirname(values.config), path));
+    if (!canon.some((root) => within(root, resolved)))
+      throw new Error("Declare external plugin with --input: " + resolved);
+  } else if (
+    !canon.some((root) =>
+      within(root, realpathSync(resolve(dirname(values.config), "node_modules", path))),
+    )
+  ) {
+    throw new Error("Undeclared plugin package: " + path);
+  }
+  if (
+    plugin.options?.program &&
+    !canon.some((root) => within(root, realpathSync(plugin.options.program)))
+  ) {
+    throw new Error("Undeclared project: " + plugin.options.program);
+  }
+}
+if (values["type-aware"] && (!process.env.TSRS_BINARY || !process.env.OXLINT_TSGOLINT_PATH))
+  throw new Error("Pin TSRS_BINARY and OXLINT_TSGOLINT_PATH before caching typed lint");
+const before = fingerprint();
+let saved;
+try {
+  saved = JSON.parse(readFileSync(cache, "utf8"));
+} catch (error) {
+  if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+}
+if (
+  saved?.key === before &&
+  saved.report?.number_of_files === files.length &&
+  saved.report?.diagnostics?.length === 0
+) {
+  console.log(JSON.stringify({ ...saved.report, cacheHit: true }));
+} else {
+  const result = spawnSync(process.execPath, [...process.execArgv, ...args], {
+    encoding: "utf8",
+    maxBuffer: 128 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  process.stderr.write(result.stderr);
+  process.stdout.write(result.stdout);
+  process.exitCode = result.status ?? 1;
+  if (result.status === 0 && !result.stderr) {
+    const report = JSON.parse(result.stdout);
+    if (
+      report.number_of_files === files.length &&
+      report.diagnostics.length === 0 &&
+      before === fingerprint()
+    ) {
+      mkdirSync(dirname(cache), { recursive: true, mode: 0o700 });
+      const temp = cache + "." + randomUUID();
+      writeFileSync(
+        temp,
+        JSON.stringify({
+          key: before,
+          report: {
+            number_of_files: report.number_of_files,
+            number_of_rules: report.number_of_rules,
+            diagnostics: [],
+          },
+        }),
+        { flag: "wx", mode: 0o600 },
+      );
+      renameSync(temp, cache);
+    }
+  }
+}

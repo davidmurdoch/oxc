@@ -61,17 +61,17 @@ reports introduced by the generated props initializer. The published
 tsrs 7.1.0 missed a component promise and incorrectly narrowed a rune
 in a .svelte.ts file during development.
 
-The TSRS development commit
-4e41eb73ea829ccc69af899fa52b660dc48e3ae6 reports both authored
-component promises. It still reports a spurious unsafe assignment at
-typed $props() and a spurious unnecessary condition for mutable
-$state in $derived. For the mixed profile use
-typescript/no-floating-promises with --type-aware --run-external-code
-and keep checks/no-unsafe-assignment and checks/no-unnecessary-condition
-on projectService. Select one implementation of each rule. The JS rules
-read the TypeScript 6 project. Only the native typed rules use the 7.1
-mapper. The CLI flag --type-check additionally requests compiler
-diagnostics and is outside this lint test.
+Native rune tests require the companion patch on TSRS commit
+4e41eb73ea829ccc69af899fa52b660dc48e3ae6. It recognizes direct, typed
+object destructuring from the actual Svelte $props declaration. Unsafe
+defaults, unrelated assignments and locally defined functions remain
+subject to no-unsafe-assignment. For mutable $state and $state.raw
+identifiers it considers the declared type when checking the first
+condition of a $derived expression that can be reevaluated after a
+write. It preserves ordinary flow checks outside that expression.
+This is a rule-specific treatment of those rune patterns. The mapper
+continues to supply source coordinates. The CLI flag --type-check
+additionally requests compiler diagnostics.
 
 To run the mapper test in addition to the normal tests, build the pinned
 TSRS checkout with cargo build --release -p tsrs_cli. In this example
@@ -84,6 +84,42 @@ The tsrs npm package supplies the launcher and the mapper's TypeScript
 API. TSRS_BINARY selects the binary. The test intentionally fails if
 the backend loses component lint diagnostics.
 
+## One-shot typed lint
+
+For JS type-aware rules the language plugin also accepts a program option
+in place of projectService, for example {"program":"src/web/tsconfig.json"}.
+Use a fresh CLI process from the project root with one complete, immutable
+TypeScript project. The adapter builds one TypeScript 6 program from the
+parser's virtual scripts. It checks every requested projection against
+the program before returning parser services. This depends on the pinned
+parser's internal _virtualScriptCode field. A missing projection or a
+file outside the project is an error. Use projectService for editing,
+fixes or multiple projects. Select only one implementation of each rule.
+
+For a closed project the optional snapshot.js launcher reuses a successful
+clean report. Run from the project root, passing every lint target by
+name and a JSON config with no extends. For example
+
+    node /path/to/svelte/snapshot.js -c config.json --cache ../clean.json \
+      --input /external/plugin-deps A.svelte counter.svelte.ts
+
+It runs the local dist/cli.js with two threads and JSON output.
+It hashes the working tree including installed dependencies, the adapter,
+CLI distribution, runtime, arguments, environment, declared external roots
+and pinned TSRS executables. Keep the cache and redirected output outside
+these inputs. Changes invalidate the entire result. Errors, warnings,
+partial runs and inputs changing between the two scans are never saved.
+A hit returns the clean file/rule counts and cacheHit. Extra inputs may be
+declared with repeated --input. For --type-aware set TSRS_BINARY and
+OXLINT_TSGOLINT_PATH and include their dependencies and mapper packages.
+
+Use this only with deterministic plugins and a complete stable set of
+inputs. Declare all external dependencies including any other TS projects,
+configuration or files read by plugins. There is no sandbox for plugin
+I/O. Do not enable caching if inputs are dynamic, depend on external
+services or can be modified during the run. Use a trusted private cache.
+This is an example for explicit files, without watch mode or fixes.
+
 ## Boundaries
 
 - The native expression pass handles a defined set of local syntax checks.
@@ -93,10 +129,11 @@ the backend loses component lint diagnostics.
   rules can provide direct source edits.
 - The host and its JS visitor bridge are experimental. Do not assume
   ESLint processor behavior, arbitrary parser options or editor parity.
-  In particular, the Svelte system and comment-directive rules rely on
-  shared state from the ESLint processor. The host instead applies markup
-  directives to both JS and native rules. Processor-specific ignoreWarnings
-  and reporting of redundant directives are outside this adapter.
+  With the svelte plugin name, system and comment-directive share state
+  through the plugin's processor. Only single-block, source-preserving
+  processors that filter existing JS messages are supported. Native rules
+  use the host's independent markup directives. A native report cannot
+  mark a directive as used in the JS processor.
   JS rules see the parser's scope manager, which can merge like-named
   module and instance declarations. Native section resolution is separate.
 - No legacy Svelte version support, embedded CSS linting or preprocessors
