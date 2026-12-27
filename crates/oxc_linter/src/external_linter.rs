@@ -151,6 +151,8 @@ pub struct LintLanguageFileOutput {
     pub markup_comments: Vec<MarkupComment>,
     #[serde(default)]
     pub expression_ranges: Vec<[u32; 2]>,
+    #[serde(default)]
+    pub resolved_script_references: bool,
     /// The syntax error that `parse` of the plugin threw, if it has a position.
     /// Then no rule ran, and the other fields are empty.
     #[serde(default)]
@@ -169,6 +171,8 @@ pub struct LanguageParseError {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkupReference {
+    /// Start of the target declaration in the whole file.
+    pub declaration: Option<u32>,
     /// Name of the variable.
     pub name: String,
     /// How the markup uses the variable.

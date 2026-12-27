@@ -195,6 +195,7 @@ function compileVisitorKeys(
  * Reference from markup to a variable, in the form sent to Rust (UTF-16 offsets).
  */
 interface MarkupReferenceReport {
+  declaration?: number | null;
   name: string;
   kind: "read" | "write" | "read-write" | "type";
   start: number;
@@ -250,25 +251,27 @@ export function lintLanguageFile(
   const timings: RuleTiming[] | null = collectTimings ? [] : null;
 
   try {
-    const { markupReferences, markupComments, expressionRanges } = lintLanguageFileImpl(
-      filePath,
-      pluginId,
-      pluginOptionsJSON,
-      sourceText,
-      hasBOM,
-      ruleIds,
-      optionsIds,
-      settingsJSON,
-      globalsJSON,
-      workspaceUri,
-      timings,
-    );
+    const { markupReferences, markupComments, expressionRanges, resolvedScriptReferences } =
+      lintLanguageFileImpl(
+        filePath,
+        pluginId,
+        pluginOptionsJSON,
+        sourceText,
+        hasBOM,
+        ruleIds,
+        optionsIds,
+        settingsJSON,
+        globalsJSON,
+        workspaceUri,
+        timings,
+      );
 
     const output = {
       diagnostics,
       markupReferences,
       markupComments,
       expressionRanges,
+      resolvedScriptReferences,
       timings:
         timings === null ? undefined : { rules: timings, runtimeMs: performance.now() - start },
     };
@@ -371,6 +374,7 @@ function lintLanguageFileImpl(
   markupReferences: MarkupReferenceReport[] | null;
   markupComments: MarkupCommentReport[];
   expressionRanges: number[][];
+  resolvedScriptReferences: boolean;
 } {
   debugAssert(
     ruleIds.length === optionsIds.length,
@@ -390,19 +394,19 @@ function lintLanguageFileImpl(
   const loaded = parseAndLoad(plugin, name, filePath, sourceText, options);
   const markupReferences = convertMarkupReferences(loaded, name);
   const markupComments = convertMarkupComments(loaded, name);
+  const resolvedScriptReferences = loaded.resolvedScriptReferences === true;
   const expressionRanges = loaded.expressionRanges ?? [];
   let previousEnd = 0;
-  for (const [start, end] of expressionRanges) {
+  for (const range of expressionRanges) {
     if (
-      !Number.isInteger(start) ||
-      !Number.isInteger(end) ||
-      start < previousEnd ||
-      end <= start ||
-      end > sourceText.length
+      !isRange(range) ||
+      range[0] < previousEnd ||
+      range[0] === range[1] ||
+      range[1] > sourceText.length
     ) {
       throw new TypeError("Expected sorted, non-overlapping expressionRanges within the source");
     }
-    previousEnd = end;
+    previousEnd = range[1];
   }
 
   let { keys } = details;
@@ -420,7 +424,8 @@ function lintLanguageFileImpl(
   setSettingsForFile(settingsJSON);
   setGlobalsForFile(globalsJSON);
 
-  if (ruleIds.length === 0) return { markupReferences, markupComments, expressionRanges };
+  if (ruleIds.length === 0)
+    return { markupReferences, markupComments, expressionRanges, resolvedScriptReferences };
 
   if (loaded.scopeManager != null) addConfiguredGlobals(loaded.scopeManager);
 
@@ -489,7 +494,7 @@ function lintLanguageFileImpl(
 
   runAfterHooks(true);
 
-  return { markupReferences, markupComments, expressionRanges };
+  return { markupReferences, markupComments, expressionRanges, resolvedScriptReferences };
 }
 
 /**
@@ -572,7 +577,11 @@ function convertMarkupReferences(
       fail("must have a `kind` of `read`, `write`, `read-write`, or `type`");
     }
     if (!isRange(range)) fail("must have a `range` of 2 non-negative integers");
-    return { name, kind, start: range[0], end: range[1] };
+    const { declaration } = reference;
+    if (loaded.resolvedScriptReferences && declaration !== null && !isOffset(declaration)) {
+      fail("must have a declaration offset or null when resolvedScriptReferences is true");
+    }
+    return { name, kind, declaration, start: range[0], end: range[1] };
   });
 }
 

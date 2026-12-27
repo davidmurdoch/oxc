@@ -92,6 +92,9 @@ impl Rule for NoUndef {
                 }
 
                 let node = ctx.nodes().get_node(reference.node_id());
+                if ctx.is_language_reference(node.kind().span().start) {
+                    continue;
+                }
                 if !self.type_of && has_typeof_operator(node, ctx) {
                     continue;
                 }

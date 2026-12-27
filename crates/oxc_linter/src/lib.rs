@@ -425,10 +425,14 @@ impl Linter {
         let markup_directives = language_file.as_ref().zip(source_text).and_then(|(file, text)| {
             file.markup_directives(text, self.respect_eslint_disable_directives())
         });
-        let markup_uses =
-            language_file.as_ref().and_then(|file| file.markup_references.as_deref()).map(
-                |references| markup_uses_of_file(path, source_text, &context_sub_hosts, references),
-            );
+        let markup_uses = language_file.as_ref().and_then(|file| {
+            let references = file.markup_references.as_deref()?;
+            Some(if file.resolved_script_references {
+                MarkupUses::resolved(references, &context_sub_hosts)
+            } else {
+                markup_uses_of_file(path, source_text, &context_sub_hosts, references)
+            })
+        });
 
         let mut host = ContextHost::new(path, context_sub_hosts, allocator, self.options, config)
             .with_react_compiler_env_options(react_compiler_env_options).with_markup_uses(markup_uses);

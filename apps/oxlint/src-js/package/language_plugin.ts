@@ -114,6 +114,8 @@ export interface MarkupReference {
   name: string;
   /** How the markup uses the variable. */
   kind: "read" | "write" | "read-write" | "type";
+  /** UTF-16 start of the declaration in the target script, or null for an implicit language binding. */
+  declaration?: number | null;
   /** Range of the reference in the file. */
   range: LanguageRange;
 }
@@ -168,6 +170,8 @@ export interface LoadedLanguageFile {
   scopeManager?: unknown;
   /** References from the markup to top-level script variables. */
   markupReferences?: MarkupReference[];
+  /** The plugin resolves all cross-script uses, including those between distinct scopes. */
+  resolvedScriptReferences?: boolean;
   /** Comments in the markup. */
   markupComments?: MarkupComment[];
   /** Disjoint ranges of authored JS/TS expressions, in UTF-16 source order. */

@@ -68,6 +68,11 @@ impl<'a> Deref for LintContext<'a> {
 }
 
 impl<'a> LintContext<'a> {
+    /// Whether a language plugin resolved the reference at a script-local offset.
+    pub(crate) fn is_language_reference(&self, start: u32) -> bool {
+        self.parent.is_language_reference(start)
+    }
+
     /// How the markup of the file (for example, a Vue template) uses a symbol.
     ///
     /// Returns `None` if the symbol is not a top-level variable of the script, or if no language

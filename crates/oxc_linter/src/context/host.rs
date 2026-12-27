@@ -10,7 +10,7 @@ use oxc_allocator::{Allocator, ArenaBox};
 use oxc_parser::Token;
 use oxc_semantic::Semantic;
 use oxc_span::{SourceType, Span};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     AllowWarnDeny, FrameworkFlags,
@@ -136,6 +136,10 @@ pub struct MarkupUse {
 #[derive(Debug, Default)]
 pub struct MarkupUses {
     uses: FxHashMap<String, MarkupUse>,
+    /// Whole-file offsets of references resolved outside the partial script.
+    resolved_offsets: FxHashSet<u32>,
+    /// Complete references grouped by their target script. Empty scopes are significant.
+    resolved: Option<Vec<FxHashMap<String, MarkupUse>>>,
     /// If `true`, only the first section can be used by the markup (the frontmatter of an Astro
     /// file). Other `<script>` blocks of Astro files are separate client scripts.
     first_section_only: bool,
@@ -150,20 +154,46 @@ impl MarkupUses {
         references: &[crate::external_linter::MarkupReference],
         first_section_only: bool,
     ) -> Self {
-        use crate::external_linter::MarkupReferenceKind;
         let mut uses = FxHashMap::<String, MarkupUse>::default();
         for reference in references {
-            let entry = uses.entry(reference.name.clone()).or_default();
-            match reference.kind {
-                MarkupReferenceKind::Read | MarkupReferenceKind::Type => entry.read = true,
-                MarkupReferenceKind::Write => entry.write = true,
-                MarkupReferenceKind::ReadWrite => {
-                    entry.read = true;
-                    entry.write = true;
-                }
+            Self::record(&mut uses, reference);
+        }
+        Self { uses, first_section_only, ..Self::default() }
+    }
+
+    pub(crate) fn resolved(
+        references: &[crate::external_linter::MarkupReference],
+        sections: &[ContextSubHost<'_>],
+    ) -> Self {
+        let mut resolved = vec![FxHashMap::default(); sections.len()];
+        for reference in references {
+            let Some(offset) = reference.declaration else { continue };
+            if let Some(index) = sections.iter().position(|section| {
+                offset
+                    .checked_sub(section.source_text_offset)
+                    .is_some_and(|local| (local as usize) < section.semantic.source_text().len())
+            }) {
+                Self::record(&mut resolved[index], reference);
             }
         }
-        Self { uses, first_section_only, section_uses: vec![] }
+        let resolved_offsets = references.iter().map(|reference| reference.start).collect();
+        Self { resolved: Some(resolved), resolved_offsets, ..Self::default() }
+    }
+
+    fn record(
+        uses: &mut FxHashMap<String, MarkupUse>,
+        reference: &crate::external_linter::MarkupReference,
+    ) {
+        use crate::external_linter::MarkupReferenceKind;
+        let entry = uses.entry(reference.name.clone()).or_default();
+        match reference.kind {
+            MarkupReferenceKind::Read | MarkupReferenceKind::Type => entry.read = true,
+            MarkupReferenceKind::Write => entry.write = true,
+            MarkupReferenceKind::ReadWrite => {
+                entry.read = true;
+                entry.write = true;
+            }
+        }
     }
 }
 
@@ -311,6 +341,7 @@ impl<'a> ContextHost<'a> {
     /// each section also count as uses of the variables of the other sections.
     pub(crate) fn with_markup_uses(mut self, mut markup_uses: Option<MarkupUses>) -> Self {
         if let Some(markup_uses) = &mut markup_uses
+            && markup_uses.resolved.is_none()
             && !markup_uses.first_section_only
             && self.sub_hosts.len() > 1
         {
@@ -319,6 +350,12 @@ impl<'a> ContextHost<'a> {
         }
         self.markup_uses = markup_uses;
         self
+    }
+
+    pub(crate) fn is_language_reference(&self, start: u32) -> bool {
+        self.markup_uses.as_ref().is_some_and(|uses| {
+            uses.resolved_offsets.contains(&(self.current_sub_host().source_text_offset + start))
+        })
     }
 
     /// Returns `true` if a language plugin returned the markup references of this file.
@@ -332,6 +369,9 @@ impl<'a> ContextHost<'a> {
     pub(crate) fn markup_use(&self, name: &str) -> Option<MarkupUse> {
         let markup_uses = self.markup_uses.as_ref()?;
         let current_index = self.current_sub_host_index.get();
+        if let Some(resolved) = &markup_uses.resolved {
+            return resolved.get(current_index)?.get(name).copied();
+        }
         if markup_uses.first_section_only && current_index != 0 {
             return None;
         }

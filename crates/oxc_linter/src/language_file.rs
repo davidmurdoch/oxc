@@ -81,6 +81,7 @@ pub struct LanguageFileResult {
     /// References from the markup to top-level script variables.
     /// `None` if the plugin does not return them.
     pub markup_references: Option<Vec<MarkupReference>>,
+    pub resolved_script_references: bool,
     /// Comments in the markup.
     pub markup_comments: Vec<MarkupComment>,
 }
@@ -338,6 +339,7 @@ impl Linter {
             diagnostics,
             timings,
             expression_ranges,
+            resolved_script_references,
             markup_references,
             markup_comments,
             parse_error,
@@ -441,11 +443,13 @@ impl Linter {
                 .collect::<Vec<_>>();
             self.lint_expressions(path, source_text, &ranges, &mut result);
         }
+        result.resolved_script_references = resolved_script_references;
         result.markup_references = markup_references.map(|references| {
             references
                 .into_iter()
                 .map(|mut reference| {
                     let span = to_utf8_span(reference.start, reference.end);
+                    reference.declaration = reference.declaration.map(|d| to_utf8_span(d, d).start);
                     reference.start = span.start;
                     reference.end = span.end;
                     reference
