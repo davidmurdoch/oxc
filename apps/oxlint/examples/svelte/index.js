@@ -14,24 +14,53 @@ function references({ ast, scopeManager }) {
   const scripts = ast.body.filter((n) => n.type === "SvelteScriptElement");
   const section = ([start, end]) =>
     scripts.find((node) => node.range[0] <= start && end <= node.range[1]);
+  const moduleScript = scripts.find((node) =>
+    node.startTag.attributes.some((attr) => attr.key?.name === "module"),
+  );
   const uses = [];
-  // Template locals may shadow script names. Only emit references that
-  // actually resolve to a variable defined inside a script.
-  for (const variable of module?.variables ?? []) {
-    const definition = variable.identifiers[0];
-    if (!definition) continue;
-    const owner = section(definition.range);
-    if (!owner) continue;
-    // A parent can update a non-bindable prop. This is a write, not a read.
-    const init = variable.defs[0]?.node.init;
-    if (init?.type === "CallExpression" && init.callee.name === "$props") {
-      uses.push({ name: variable.name, kind: "write", range: definition.range });
+  // Runes are implicit globals declared by the Svelte parser. Keep the
+  // resolution local to the exact identifier, including in rune modules.
+  for (const variable of scopeManager.globalScope.variables) {
+    if (!variable.name.startsWith("$") || variable.defs.length !== 0) continue;
+    for (const ref of variable.references) {
+      uses.push({
+        name: variable.name,
+        kind: "read",
+        range: ref.identifier.range,
+        declaration: null,
+      });
     }
+  }
+  if (!scripts.length) return uses;
+  for (const variable of module?.variables ?? []) {
+    // The parser merges module and instance bindings of the same name.
+    // Instance code and markup see the nearer instance declaration.
+    const definitions = new Map();
+    for (const definition of variable.defs) {
+      const owner = section(definition.name.range);
+      if (!owner) continue;
+      const declaration = definition.name.range[0];
+      definitions.set(owner, declaration);
+      const init = definition.node.init;
+      if (init?.type === "CallExpression" && init.callee.name === "$props") {
+        uses.push({
+          name: variable.name,
+          kind: "write",
+          range: definition.name.range,
+          declaration,
+        });
+      }
+    }
+    if (!definitions.size) continue;
+    const instance = scripts.find((script) => script !== moduleScript && definitions.has(script));
     for (const ref of variable.references) {
       const { range, name } = ref.identifier;
-      // Preserve synthetic prop references, store subscriptions and instance
-      // references to module declarations. Oxc already sees intra-script uses.
-      if (!ref.sveltePropReference && name === variable.name && owner === section(range)) continue;
+      const from = section(range);
+      const owner =
+        moduleScript && from === moduleScript ? moduleScript : (instance ?? moduleScript);
+      const declaration = definitions.get(owner);
+      if (declaration === undefined) continue;
+      if (!ref.sveltePropReference && name === variable.name && owner === from) continue;
       const kind =
         ref.isTypeReference && !ref.isValueReference
           ? "type"
@@ -40,7 +69,7 @@ function references({ ast, scopeManager }) {
               ? "read-write"
               : "write"
             : "read";
-      uses.push({ name: variable.name, kind, range });
+      uses.push({ name: variable.name, kind, range, declaration });
     }
   }
   return uses;
@@ -108,7 +137,8 @@ export default {
       ast,
       scopeManager,
       parserServices: services,
-      markupReferences: component ? references(parsed) : undefined,
+      resolvedScriptReferences: true,
+      markupReferences: references(parsed),
       expressionRanges: component ? expressions(ast) : [],
       markupComments: ast.tokens
         .filter((t) => t.type === "HTMLComment")
