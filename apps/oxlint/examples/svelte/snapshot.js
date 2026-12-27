@@ -3,9 +3,6 @@ import { mapperInputs } from "./mapper.js";
 // hits: changing one exported type can invalidate any consumer.
 import { createHash, randomUUID } from "node:crypto";
 import {
-  closeSync,
-  openSync,
-  readSync,
   readFileSync,
   readdirSync,
   readlinkSync,
@@ -16,7 +13,8 @@ import {
   renameSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { homedir } from "node:os";
+import { availableParallelism, homedir } from "node:os";
+import { Worker } from "node:worker_threads";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -68,10 +66,29 @@ if (canon.some((root) => within(root, cache)))
 if (files.some((f) => !canon.some((root) => within(root, realpathSync(f)))))
   throw new Error("Input file outside the project and declared roots");
 
-function fingerprint() {
+// The manifest records each canonical file once, in deterministic order.
+// Workers hash only contents. Bind the shard count and order to the key
+// so no path can be confused with another, even on a different machine.
+function hashFiles(paths) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("./hash-files.js", import.meta.url), { workerData: paths });
+    let digest;
+    worker.once("message", (value) => {
+      digest = value;
+    });
+    worker.once("error", reject);
+    worker.once("exit", (code) => {
+      if (code || !digest) reject(new Error("Snapshot worker failed"));
+      else resolve(digest);
+    });
+  });
+}
+
+async function fingerprint() {
   const hash = createHash("sha256").update(invocation);
   const seen = new Set();
-  const buffer = Buffer.allocUnsafe(256 * 1024);
+  const shards = Array.from({ length: Math.min(4, availableParallelism()) }, () => []);
+  let count = 0;
   function visit(path, kind) {
     if (seen.has(path)) return;
     seen.add(path);
@@ -80,7 +97,7 @@ function fingerprint() {
       hash.update("L" + JSON.stringify(readlinkSync(path)));
       let target;
       try {
-        target = realpathSync(path);
+        target = realpathSync.native(path);
       } catch (error) {
         if (error.code === "ENOENT") return;
         throw error;
@@ -98,20 +115,12 @@ function fingerprint() {
       return;
     }
     if (!kind.isFile()) throw new Error("Non-file in snapshot: " + path);
-    const fd = openSync(path, "r");
-    const content = createHash("sha256");
-    try {
-      for (;;) {
-        const n = readSync(fd, buffer);
-        if (!n) break;
-        content.update(buffer.subarray(0, n));
-      }
-    } finally {
-      closeSync(fd);
-    }
-    hash.update("F").update(content.digest());
+    hash.update("F");
+    shards[count++ % shards.length].push(path);
   }
   for (const root of canon) visit(root, statSync(root));
+  hash.update("contents:" + shards.length);
+  for (const digest of await Promise.all(shards.map(hashFiles))) hash.update(digest);
   return hash.digest("hex");
 }
 
@@ -143,7 +152,7 @@ for (const plugin of [...(config.jsPlugins ?? []), ...(config.languagePlugins ??
 }
 if (values["type-aware"] && (!process.env.TSRS_BINARY || !process.env.OXLINT_TSGOLINT_PATH))
   throw new Error("Pin TSRS_BINARY and OXLINT_TSGOLINT_PATH before caching typed lint");
-const before = fingerprint();
+const before = await fingerprint();
 let saved;
 try {
   saved = JSON.parse(readFileSync(cache, "utf8"));
@@ -170,7 +179,7 @@ if (
     if (
       report.number_of_files === files.length &&
       report.diagnostics.length === 0 &&
-      before === fingerprint()
+      before === (await fingerprint())
     ) {
       mkdirSync(dirname(cache), { recursive: true, mode: 0o700 });
       const temp = cache + "." + randomUUID();

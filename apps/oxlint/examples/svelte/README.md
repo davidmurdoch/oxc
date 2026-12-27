@@ -129,6 +129,8 @@ name and a JSON config with no extends. For example
       --input /external/plugin-deps A.svelte counter.svelte.ts
 
 It runs the local dist/cli.js with two threads and JSON output.
+Up to four workers hash file contents on each scan. Their deterministic
+placement in the manifest keeps each digest tied to its path.
 It hashes the working tree including installed dependencies, the adapter,
 CLI distribution, runtime, arguments, environment, declared external roots
 and pinned TSRS executables. Keep the cache and redirected output outside

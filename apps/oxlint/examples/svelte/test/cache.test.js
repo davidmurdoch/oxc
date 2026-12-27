@@ -28,7 +28,8 @@ test("only reuse a clean, complete project with unchanged content", (t) => {
   const inputs = {
     "A.svelte.ts": "export const x=1;",
     "project.json": JSON.stringify(config),
-    "dep.d.ts": "declare const a:1;",
+    // A same-size edit beyond the first read buffer must invalidate the key.
+    "dep.d.ts": " ".repeat(300_000) + "declare const a:1;",
     "plugin.js": "export default {};",
     "mapper.js": "export default {};",
   };
