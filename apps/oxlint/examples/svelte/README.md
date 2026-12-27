@@ -142,8 +142,11 @@ OXLINT_TSGOLINT_PATH and include their dependencies and mapper packages.
 
 The default is one CLI process. Add --jobs 2 only for file-local rules
 on a single immutable program. Each child checks half of the explicit
-Svelte and rune files and builds the complete project. Budget memory for
-two TypeScript programs. The merged report retains all diagnostics. Their
+Svelte and rune files and builds the complete project. Before the CLI
+starts the two workers exchange component projections through Node IPC.
+Each keeps its own prepared trees. A missing projection falls back to
+parsing and mismatched source text fails. No project text is saved by
+the exchange. Budget memory for two TypeScript programs. The merged report retains all diagnostics. Their
 order can change. The launcher rejects native typed lint and external
 content mappers in this mode. Keep one job for rules that aggregate over
 files, inspect a lint target graph or depend on shared mutable state.

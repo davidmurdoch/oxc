@@ -20,6 +20,21 @@ const analysisParser = {
   },
 };
 
+// Optional single-use projections from the two-job launcher. A process
+// owns only its own prepared trees. Both see the same TypeScript inputs.
+export const projections = new Map();
+export function prepare(file, text, parserOptions) {
+  // Use the parser's own projection, including runes and generated scopes.
+  const settings = { ...parserOptions, filePath: file };
+  const prepared = file.endsWith(".svelte")
+    ? svelte.prepareForESLint?.(text, settings, analysisParser)
+    : null;
+  const code = prepared?.virtualCode ?? svelte.parseForESLint(text, settings)._virtualScriptCode;
+  if (typeof code !== "string")
+    throw new Error("Svelte parser returned no virtual script for " + file);
+  return { text, prepared, code, isJavaScript: prepared?.isJavaScript };
+}
+
 function build(config, parserOptions) {
   const host = ts.createCompilerHost({});
   const read = ts.readConfigFile(config, ts.sys.readFile);
@@ -48,22 +63,16 @@ function build(config, parserOptions) {
     if (!/\.svelte(?:\.[jt]s)?$/.test(file)) return original(file, language, ...rest);
     const text = compiler.readFile(file);
     if (text == null) return;
-    // Use the parser's own projection, including runes and generated scopes.
-    const settings = { ...parserOptions, filePath: file };
-    const prepared = file.endsWith(".svelte")
-      ? svelte.prepareForESLint?.(text, settings, analysisParser)
-      : null;
-    const code = prepared?.virtualCode ?? svelte.parseForESLint(text, settings)._virtualScriptCode;
-    if (typeof code !== "string")
-      throw new Error("Svelte parser returned no virtual script for " + file);
+    const entry = projections.get(file) ?? prepare(file, text, parserOptions);
+    projections.delete(file);
+    if (entry.text !== text) throw new Error("Stale Svelte source: " + file);
+    const { prepared, code, isJavaScript } = entry;
     const snapshot = ts.createSourceFile(
       file,
       code,
       language,
       false,
-      (allowJs && prepared?.isJavaScript) || file.endsWith(".js")
-        ? ts.ScriptKind.JS
-        : ts.ScriptKind.TS,
+      (allowJs && isJavaScript) || file.endsWith(".js") ? ts.ScriptKind.JS : ts.ScriptKind.TS,
     );
     if (prepared) pending.set(snapshot, { text, prepared });
     return snapshot;

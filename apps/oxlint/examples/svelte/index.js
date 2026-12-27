@@ -126,24 +126,28 @@ function expressions(ast) {
 
 const verifiedProjects = new Set();
 
+export function parserOptions(filePath) {
+  return {
+    filePath,
+    parser,
+    sourceType: "module",
+    ecmaVersion: "latest",
+    svelteFeatures: { runes: true },
+    extraFileExtensions: [".svelte"],
+    tsconfigRootDir: process.cwd(),
+    loc: true,
+    range: true,
+    tokens: true,
+    comment: true,
+  };
+}
+
 export default {
   meta: { name: "svelte" },
   defaultFiles: [".svelte", ".svelte.ts", ".svelte.js"],
   visitorKeys: { nodes },
   parse(filePath, sourceText, options) {
-    const settings = {
-      filePath,
-      parser,
-      sourceType: "module",
-      ecmaVersion: "latest",
-      svelteFeatures: { runes: true },
-      extraFileExtensions: [".svelte"],
-      tsconfigRootDir: process.cwd(),
-      loc: true,
-      range: true,
-      tokens: true,
-      comment: true,
-    };
+    const settings = parserOptions(filePath);
     const parsed = options?.program
       ? parseWithProgram(sourceText, settings, options.program)
       : parseForESLint(sourceText, {
