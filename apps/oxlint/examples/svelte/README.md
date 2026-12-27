@@ -158,3 +158,13 @@ This is an example for explicit files, without watch mode or fixes.
   module and instance reads, rune files, typed props, event handlers,
   import policy, directive scope, BOM, emoji, CRLF and repeated fixes.
   Run npm test here after building Oxlint.
+
+## Prepared component parsing
+
+When the installed Svelte parser exposes prepareForESLint, the program
+host prepares each component's virtual source once. The first typed parse
+finishes that component with the actual Program. The prepared state is
+consumed once, and source text and final projection must match. Older
+parsers, rune modules and repeat parses use the original full parse path.
+This can trade a larger live set at startup for less parsing. It does not
+share mutable ASTs across invocations or change the set of active rules.
