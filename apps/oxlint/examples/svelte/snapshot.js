@@ -1,3 +1,4 @@
+import { mapperInputs } from "./mapper.js";
 // A single successful CLI invocation is the unit of reuse. No per-file
 // hits: changing one exported type can invalidate any consumer.
 import { createHash, randomUUID } from "node:crypto";
@@ -131,11 +132,13 @@ for (const plugin of [...(config.jsPlugins ?? []), ...(config.languagePlugins ??
   ) {
     throw new Error("Undeclared plugin package: " + path);
   }
-  if (
-    plugin.options?.program &&
-    !canon.some((root) => within(root, realpathSync(plugin.options.program)))
-  ) {
-    throw new Error("Undeclared project: " + plugin.options.program);
+  const { program, mapperProject } = plugin.options ?? {};
+  const projects = mapperProject ? mapperInputs(mapperProject) : [];
+  if (program) projects.push(program);
+  for (const input of projects) {
+    const path = realpathSync(input);
+    if (!canon.some((root) => within(root, path)))
+      throw new Error("Undeclared project input: " + path);
   }
 }
 if (values["type-aware"] && (!process.env.TSRS_BINARY || !process.env.OXLINT_TSGOLINT_PATH))

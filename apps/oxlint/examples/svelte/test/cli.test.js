@@ -33,7 +33,12 @@ function fixture(t, files, rules, typed = false, mapped = false, settings = {}) 
   put(
     ".oxlintrc.json",
     JSON.stringify({
-      languagePlugins: [{ name: "../index.js", options: { projectService: typed } }],
+      languagePlugins: [
+        {
+          name: "../index.js",
+          options: { projectService: typed, mapperProject: mapped ? "tsconfig.json" : undefined },
+        },
+      ],
       jsPlugins: ["eslint-plugin-svelte", ...(typed ? ["../checks.js"] : [])],
       plugins: ["typescript"],
       categories: { correctness: "off" },
@@ -481,6 +486,47 @@ request;
         ["typescript(no-floating-promises)", 8, "Promise.resolve(2)"],
         ["typescript(no-unsafe-assignment)", 7, "raw"],
       ].sort(),
+    );
+  },
+);
+
+test(
+  "mapped snippet contextual types and explicit any stay distinct",
+  { skip: !process.env.OXLINT_TSGOLINT_PATH },
+  (t) => {
+    const files = {
+      "Frame.svelte": `<script lang="ts">
+ import type {Snippet} from "svelte";
+ let {children}: {children:Snippet<[label:string]>}=$props();
+ </script>{@render children("ready")}`,
+      "Text.svelte": `<script lang="ts">let {label}: {label:string}=$props();</script>{label}`,
+      "Consumer.svelte": `<script lang="ts">
+ import Frame from './Frame.svelte';
+ import Text from './Text.svelte';
+ let {unsafe}: {unsafe:any}=$props();
+ </script>
+ <Frame>{#snippet children(label)}<Text {label}/>{/snippet}</Frame>
+ 🐢<Text label={unsafe}/>`,
+    };
+    const f = fixture(t, files, { "typescript/no-unsafe-assignment": "error" }, false, true);
+    const reports = f.run("--type-aware", "--run-external-code");
+    assert.deepEqual(
+      reports.map((d) => [
+        d.filename,
+        d.code,
+        d.labels[0].span.line,
+        d.labels[0].span.offset,
+        d.labels[0].span.length,
+      ]),
+      [
+        [
+          "Consumer.svelte",
+          "typescript(no-unsafe-assignment)",
+          7,
+          Buffer.from(files["Consumer.svelte"]).lastIndexOf("unsafe"),
+          6,
+        ],
+      ],
     );
   },
 );

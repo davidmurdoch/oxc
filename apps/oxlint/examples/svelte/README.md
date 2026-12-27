@@ -54,6 +54,17 @@ For a separate trial of native typed rules install tsrs and
 @sveltejs/ts-content-mapper in the project, configure contentMappers
 in tsconfig.json with the mapper package and the .svelte extension,
 and run --type-aware --run-external-code with trusted dependencies.
+Set the language plugin option "mapperProject" to the tsconfig path
+relative to the CLI working directory for this single-project profile.
+For example, use {"mapperProject":"src/web/tsconfig.json"}.
+This verifies that the application and the svelte2tsx helper declarations
+resolve the same version of Svelte. Different versions can silently
+change a contextual snippet parameter from string to any. Install the
+mapper in the target workspace with the same Svelte peer as the app.
+The check follows Node resolution for the standard mapper. It cannot
+account for arbitrary aliases, custom mappers or separate configs in
+other workspaces. Run each configured project separately. A JS-only
+setup does not need this option.
 This permits execution of project code. Do not assume a released
 backend maps lint diagnostics just because type checking works.
 The integration keeps no-unsafe-assignment enabled. Check output for

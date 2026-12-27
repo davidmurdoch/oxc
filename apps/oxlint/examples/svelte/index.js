@@ -1,3 +1,4 @@
+import { mapperInputs } from "./mapper.js";
 import { parseWithProgram } from "./program.js";
 import parser from "@typescript-eslint/parser";
 import { parseForESLint, VisitorKeys } from "svelte-eslint-parser";
@@ -123,11 +124,18 @@ function expressions(ast) {
   return ranges.sort(([a], [b]) => a - b);
 }
 
+const verifiedProjects = new Set();
+
 export default {
   meta: { name: "svelte" },
   defaultFiles: [".svelte", ".svelte.ts", ".svelte.js"],
   visitorKeys: { nodes },
   parse(filePath, sourceText, options) {
+    const project = options?.mapperProject;
+    if (project && !verifiedProjects.has(project)) {
+      mapperInputs(project);
+      verifiedProjects.add(project);
+    }
     const settings = {
       filePath,
       parser,
