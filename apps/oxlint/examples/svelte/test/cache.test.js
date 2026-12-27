@@ -65,3 +65,71 @@ test("only reuse a clean, complete project with unchanged content", (t) => {
   writeFileSync(join(cwd, "A.svelte.ts"), "debugger;");
   for (let i = 0; i < 2; i++) assert.equal(run(1).diagnostics[0].code, "eslint(no-debugger)");
 });
+
+test("two jobs check all targets against the entire project and keep every finding", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "ox-jobs-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const cwd = join(tmp, "project");
+  mkdirSync(cwd);
+  const adapter = fileURLToPath(new URL("../", import.meta.url));
+  const put = (name, text) => writeFileSync(join(cwd, name), text);
+  put(
+    "tsconfig.json",
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        target: "esnext",
+        module: "esnext",
+        types: [],
+        skipLibCheck: true,
+      },
+      include: ["*.ts", "*.svelte"],
+    }),
+  );
+  put(
+    "lint.json",
+    JSON.stringify({
+      languagePlugins: [{ name: join(adapter, "index.js"), options: { program: "tsconfig.json" } }],
+      jsPlugins: [join(adapter, "checks.js")],
+      categories: { correctness: "off" },
+      rules: { "checks/no-floating-promises": "error", "no-debugger": "error" },
+    }),
+  );
+  put("dep.ts", "export const save = () => 1;");
+  put("Page.svelte", '<script lang="ts">import {save} from "./dep"; save();</script><p>Hello</p>');
+  put("state.svelte.ts", "export const n=1;");
+  const run = (jobs, status) => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        join(adapter, "snapshot.js"),
+        "-c",
+        "lint.json",
+        "--jobs",
+        String(jobs),
+        "--cache",
+        join(tmp, "cache"),
+        "--input",
+        realpathSync(join(adapter, "node_modules")),
+        "Page.svelte",
+        "state.svelte.ts",
+      ],
+      { cwd, encoding: "utf8" },
+    );
+    assert.equal(result.status, status, result.stderr + result.stdout);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.number_of_files, 2);
+    return report;
+  };
+  assert.equal(run(1, 0).cacheHit, undefined);
+  assert.equal(run(2, 0).cacheHit, undefined);
+  assert.equal(run(2, 0).cacheHit, true);
+  put("dep.ts", "export const save = async () => 1;");
+  put("state.svelte.ts", "debugger;");
+  const issues = (report) =>
+    report.diagnostics.map((d) => [d.filename, d.code, d.labels[0].span.offset]).sort();
+  const actual = issues(run(2, 1));
+  assert.equal(actual.length, 2);
+  assert.deepEqual(actual, issues(run(1, 1)));
+  assert.deepEqual(actual, issues(run(2, 1)));
+});

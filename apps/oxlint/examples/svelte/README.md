@@ -140,6 +140,15 @@ A hit returns the clean file/rule counts and cacheHit. Extra inputs may be
 declared with repeated --input. For --type-aware set TSRS_BINARY and
 OXLINT_TSGOLINT_PATH and include their dependencies and mapper packages.
 
+The default is one CLI process. Add --jobs 2 only for file-local rules
+on a single immutable program. Each child checks half of the explicit
+Svelte and rune files and builds the complete project. Budget memory for
+two TypeScript programs. The merged report retains all diagnostics. Their
+order can change. The launcher rejects native typed lint and external
+content mappers in this mode. Keep one job for rules that aggregate over
+files, inspect a lint target graph or depend on shared mutable state.
+The caller must verify that custom plugins satisfy these constraints.
+
 Use this only with deterministic plugins and a complete stable set of
 inputs. Declare all external dependencies including any other TS projects,
 configuration or files read by plugins. There is no sandbox for plugin

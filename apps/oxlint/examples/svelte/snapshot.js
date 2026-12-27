@@ -16,7 +16,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { availableParallelism, homedir } from "node:os";
 import { Worker } from "node:worker_threads";
 import { parseArgs } from "node:util";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const adapter = dirname(fileURLToPath(import.meta.url));
@@ -31,6 +31,7 @@ const { values, positionals: files } = parseArgs({
     "type-aware": { type: "boolean" },
     "run-external-code": { type: "boolean" },
     cache: { type: "string" },
+    jobs: { type: "string", default: "1" },
   },
 });
 if (
@@ -41,7 +42,8 @@ if (
   throw new Error("Pass -c CONFIG and an explicit list of files");
 const flags = ["--threads=2", "-c", values.config, "-f", "json"];
 for (const flag of ["type-aware", "run-external-code"]) if (values[flag]) flags.push("--" + flag);
-const args = [cli, ...flags, "--", ...files];
+if (!["1", "2"].includes(values.jobs)) throw new Error("Use --jobs 1 or --jobs 2");
+const parallel = values.jobs === "2" && files.length > 1;
 const env = Object.entries(process.env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 const invocation = JSON.stringify([
   process.version,
@@ -49,7 +51,8 @@ const invocation = JSON.stringify([
   process.arch,
   process.execArgv,
   cwd,
-  args,
+  [cli, ...flags, "--", ...files],
+  values.jobs,
   env,
 ]);
 const roots = [cwd, adapter, dist, process.execPath, values.config, ...values.input];
@@ -152,6 +155,64 @@ for (const plugin of [...(config.jsPlugins ?? []), ...(config.languagePlugins ??
 }
 if (values["type-aware"] && (!process.env.TSRS_BINARY || !process.env.OXLINT_TSGOLINT_PATH))
   throw new Error("Pin TSRS_BINARY and OXLINT_TSGOLINT_PATH before caching typed lint");
+// Only split file-local rules. Both processes still load the complete
+// immutable project. The caller must check custom rule behavior.
+if (
+  parallel &&
+  (values["type-aware"] ||
+    values["run-external-code"] ||
+    config.languagePlugins?.length !== 1 ||
+    !config.languagePlugins[0].options?.program ||
+    config.languagePlugins[0].options.mapperProject ||
+    files.some((file) => !/\.svelte(?:\.[jt]s)?$/.test(file)))
+)
+  throw new Error("Two jobs require a single JS typed Svelte project");
+
+function run(paths) {
+  const args = [...process.execArgv, cli, ...flags, "--", ...paths];
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, args, { maxBuffer: 128 * 1024 * 1024 }, (error, stdout, stderr) => {
+      process.stderr.write(stderr);
+      if (error && error.code !== 1) return reject(error);
+      resolve({ stdout, stderr, status: error?.code ?? 0 });
+    });
+  });
+}
+
+async function lint() {
+  if (!parallel) return run(files);
+  const start = performance.now();
+  // Alternate in descending size order, balancing file count and bytes.
+  const groups = [[], []];
+  const entries = files.map((file) => ({ file, size: statSync(file).size }));
+  entries.sort((a, b) => b.size - a.size);
+  entries.forEach(({ file }, i) => groups[i % 2].push(file));
+  const results = await Promise.all(groups.map(run));
+  const reports = results.map(({ stdout }) => JSON.parse(stdout));
+  if (
+    reports.some(
+      (r, i) =>
+        r.number_of_files !== groups[i].length ||
+        r.number_of_rules !== reports[0].number_of_rules ||
+        !Array.isArray(r.diagnostics),
+    )
+  ) {
+    throw new Error("Inconsistent Oxlint reports, retry with one job");
+  }
+  return {
+    status: Math.max(...results.map((r) => r.status)),
+    stderr: results.some((r) => r.stderr),
+    stdout:
+      JSON.stringify({
+        diagnostics: reports.flatMap((r) => r.diagnostics),
+        number_of_files: files.length,
+        number_of_rules: reports[0].number_of_rules,
+        threads_count: reports[0].threads_count + reports[1].threads_count,
+        start_time: (performance.now() - start) / 1000,
+      }) + "\n",
+  };
+}
+
 const before = await fingerprint();
 let saved;
 try {
@@ -166,12 +227,7 @@ if (
 ) {
   console.log(JSON.stringify({ ...saved.report, cacheHit: true }));
 } else {
-  const result = spawnSync(process.execPath, [...process.execArgv, ...args], {
-    encoding: "utf8",
-    maxBuffer: 128 * 1024 * 1024,
-  });
-  if (result.error) throw result.error;
-  process.stderr.write(result.stderr);
+  const result = await lint();
   process.stdout.write(result.stdout);
   process.exitCode = result.status ?? 1;
   if (result.status === 0 && !result.stderr) {
