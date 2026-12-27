@@ -170,6 +170,8 @@ export interface LoadedLanguageFile {
   markupReferences?: MarkupReference[];
   /** Comments in the markup. */
   markupComments?: MarkupComment[];
+  /** Disjoint ranges of authored JS/TS expressions, in UTF-16 source order. */
+  expressionRanges?: LanguageRange[];
 }
 
 /**

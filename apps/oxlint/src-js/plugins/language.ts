@@ -119,8 +119,8 @@ function registerLanguagePlugin(
   let defaultFiles: string[] = [];
   if (plugin.defaultFiles != null) {
     if (
-      !Array.isArray(plugin.defaultFiles)
-      || plugin.defaultFiles.some((entry) => typeof entry !== "string")
+      !Array.isArray(plugin.defaultFiles) ||
+      plugin.defaultFiles.some((entry) => typeof entry !== "string")
     ) {
       throw new TypeError(
         `\`defaultFiles\` of language plugin \`${pluginName}\` must be an array of strings`,
@@ -250,7 +250,7 @@ export function lintLanguageFile(
   const timings: RuleTiming[] | null = collectTimings ? [] : null;
 
   try {
-    const { markupReferences, markupComments } = lintLanguageFileImpl(
+    const { markupReferences, markupComments, expressionRanges } = lintLanguageFileImpl(
       filePath,
       pluginId,
       pluginOptionsJSON,
@@ -268,6 +268,7 @@ export function lintLanguageFile(
       diagnostics,
       markupReferences,
       markupComments,
+      expressionRanges,
       timings:
         timings === null ? undefined : { rules: timings, runtimeMs: performance.now() - start },
     };
@@ -330,11 +331,11 @@ function getParseErrorOffset(err: unknown, sourceText: string): number | null {
     return Math.min(index, sourceText.length);
   }
   if (
-    typeof lineNumber !== "number"
-    || !Number.isInteger(lineNumber)
-    || lineNumber < 1
-    || typeof column !== "number"
-    || !Number.isInteger(column)
+    typeof lineNumber !== "number" ||
+    !Number.isInteger(lineNumber) ||
+    lineNumber < 1 ||
+    typeof column !== "number" ||
+    !Number.isInteger(column)
   ) {
     return null;
   }
@@ -366,7 +367,11 @@ function lintLanguageFileImpl(
   globalsJSON: string,
   workspaceUri: string | null,
   timings: RuleTiming[] | null,
-): { markupReferences: MarkupReferenceReport[] | null; markupComments: MarkupCommentReport[] } {
+): {
+  markupReferences: MarkupReferenceReport[] | null;
+  markupComments: MarkupCommentReport[];
+  expressionRanges: number[][];
+} {
   debugAssert(
     ruleIds.length === optionsIds.length,
     "`ruleIds` and `optionsIds` should be same length",
@@ -385,6 +390,20 @@ function lintLanguageFileImpl(
   const loaded = parseAndLoad(plugin, name, filePath, sourceText, options);
   const markupReferences = convertMarkupReferences(loaded, name);
   const markupComments = convertMarkupComments(loaded, name);
+  const expressionRanges = loaded.expressionRanges ?? [];
+  let previousEnd = 0;
+  for (const [start, end] of expressionRanges) {
+    if (
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < previousEnd ||
+      end <= start ||
+      end > sourceText.length
+    ) {
+      throw new TypeError("Expected sorted, non-overlapping expressionRanges within the source");
+    }
+    previousEnd = end;
+  }
 
   let { keys } = details;
   if (loaded.isESTree) {
@@ -401,7 +420,7 @@ function lintLanguageFileImpl(
   setSettingsForFile(settingsJSON);
   setGlobalsForFile(globalsJSON);
 
-  if (ruleIds.length === 0) return { markupReferences, markupComments };
+  if (ruleIds.length === 0) return { markupReferences, markupComments, expressionRanges };
 
   if (loaded.scopeManager != null) addConfiguredGlobals(loaded.scopeManager);
 
@@ -470,7 +489,7 @@ function lintLanguageFileImpl(
 
   runAfterHooks(true);
 
-  return { markupReferences, markupComments };
+  return { markupReferences, markupComments, expressionRanges };
 }
 
 /**
@@ -587,9 +606,9 @@ function convertMarkupComments(
 
 function isPromise(value: unknown): boolean {
   return (
-    value !== null
-    && typeof value === "object"
-    && typeof (value as { then?: unknown }).then === "function"
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as { then?: unknown }).then === "function"
   );
 }
 
@@ -599,20 +618,20 @@ function isOffset(value: unknown): value is number {
 
 function isRange(value: unknown): value is [number, number] {
   return (
-    Array.isArray(value)
-    && value.length === 2
-    && isOffset(value[0])
-    && isOffset(value[1])
-    && value[0] <= value[1]
+    Array.isArray(value) &&
+    value.length === 2 &&
+    isOffset(value[0]) &&
+    isOffset(value[1]) &&
+    value[0] <= value[1]
   );
 }
 
 function isRangedNode(value: unknown): value is LanguageNode {
   return (
-    value !== null
-    && typeof value === "object"
-    && typeof (value as { type?: unknown }).type === "string"
-    && isRange((value as { range?: unknown }).range)
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as { type?: unknown }).type === "string" &&
+    isRange((value as { range?: unknown }).range)
   );
 }
 

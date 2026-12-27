@@ -149,6 +149,8 @@ pub struct LintLanguageFileOutput {
     /// Comments in the markup.
     #[serde(default)]
     pub markup_comments: Vec<MarkupComment>,
+    #[serde(default)]
+    pub expression_ranges: Vec<[u32; 2]>,
     /// The syntax error that `parse` of the plugin threw, if it has a position.
     /// Then no rule ran, and the other fields are empty.
     #[serde(default)]

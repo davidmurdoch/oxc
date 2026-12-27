@@ -151,6 +151,124 @@ impl LanguageFileResult {
 }
 
 impl Linter {
+    /// Run syntax rules on authored expressions. A synthetic return gives the
+    /// value an expression context without shifting any spans or adding text.
+    fn lint_expressions(
+        &self,
+        path: &Path,
+        source: &str,
+        ranges: &[Span],
+        result: &mut LanguageFileResult,
+    ) {
+        use crate::{ContextSubHost, ContextSubHostOptions, ModuleRecord, context::ContextHost};
+        use oxc_allocator::{Allocator, ArenaVec};
+        use oxc_ast::{
+            ast::{Program, Statement},
+            builder::AstBuilder,
+        };
+        use oxc_parser::Source;
+        use oxc_semantic::SemanticBuilder;
+        use oxc_span::SourceType;
+        use std::rc::Rc;
+
+        let state = self.config.resolve(path);
+        // File and binding rules must see the full language AST. Only allow
+        // syntax checks that do not need to resolve surrounding template names.
+        let rules: Vec<_> = state
+            .rules
+            .iter()
+            .filter(|(rule, _)| {
+                matches!(
+                    rule.name(),
+                    "eqeqeq"
+                        | "no-debugger"
+                        | "no-constant-binary-expression"
+                        | "no-self-compare"
+                        | "no-compare-neg-zero"
+                        | "no-cond-assign"
+                        | "no-dupe-keys"
+                        | "no-explicit-any"
+                        | "no-extra-non-null-assertion"
+                        | "no-non-null-asserted-optional-chain"
+                        | "no-unnecessary-type-constraint"
+                        | "no-unused-expressions"
+                        | "no-var"
+                        | "prefer-as-const"
+                        | "prefer-rest-params"
+                        | "prefer-spread"
+                        | "no-unsafe-optional-chaining"
+                        | "no-unsafe-negation"
+                        | "no-sparse-arrays"
+                        | "no-delete-var"
+                )
+            })
+            .collect();
+        if rules.is_empty() {
+            return;
+        }
+        let mut allocator = Allocator::default();
+        for &span in ranges {
+            allocator.reset();
+            let text = span.source_text(source);
+            let source_type = SourceType::ts();
+            let builder = AstBuilder::new_fresh(&allocator);
+            let Ok(expression) = Source::from_str(text, source_type, &allocator)
+                .parse_expression_with_node_ids(builder.counter())
+            else {
+                result.diagnostics.push((
+                    Message::new(
+                        OxcDiagnostic::error("Invalid expression range from language plugin")
+                            .with_label(span),
+                        PossibleFixes::None,
+                    ),
+                    vec![],
+                ));
+                continue;
+            };
+            let local = Span::new(0, span.size());
+            let body = ArenaVec::from_array_in(
+                [Statement::new_return_statement(local, Some(expression), &builder)],
+                &builder,
+            );
+            let program = allocator.alloc(Program::new(
+                local,
+                source_type,
+                text,
+                ArenaVec::new_in(&builder),
+                None,
+                ArenaVec::new_in(&builder),
+                body,
+                &builder,
+            ));
+            let semantic = SemanticBuilder::new_linter().build(program).semantic;
+            let section = ContextSubHost::new(
+                semantic,
+                Arc::new(ModuleRecord::default()),
+                span.start,
+                ContextSubHostOptions::default(),
+            );
+            let host = Rc::new(ContextHost::new(
+                path,
+                vec![section],
+                &allocator,
+                self.options,
+                Arc::clone(&state.config),
+            ));
+            let active: Vec<_> = rules
+                .iter()
+                .filter(|(rule, _)| rule.should_run(&host))
+                .map(|(rule, config)| (rule, Rc::clone(&host).spawn(rule, config.severity)))
+                .collect();
+            crate::execute_rules::<false>(&active, host.semantic(), true, None);
+            for mut diagnostic in host.take_diagnostics() {
+                // An edit inside an attribute may require escaping markup delimiters.
+                diagnostic.fixes = PossibleFixes::None;
+                let names = diagnostic.error.code.number.iter().map(ToString::to_string).collect();
+                result.diagnostics.push((diagnostic, names));
+            }
+        }
+    }
+
     /// Parse a file with its language plugin, and run JS plugin rules on the plugin's syntax tree.
     ///
     /// `source_text` is the whole file. Returns `None` if there are no callbacks for language plugins.
@@ -219,6 +337,7 @@ impl Linter {
         let LintLanguageFileOutput {
             diagnostics,
             timings,
+            expression_ranges,
             markup_references,
             markup_comments,
             parse_error,
@@ -315,6 +434,13 @@ impl Linter {
             }
         }
 
+        if !expression_ranges.is_empty() {
+            let ranges = expression_ranges
+                .into_iter()
+                .map(|[start, end]| to_utf8_span(start, end))
+                .collect::<Vec<_>>();
+            self.lint_expressions(path, source_text, &ranges, &mut result);
+        }
         result.markup_references = markup_references.map(|references| {
             references
                 .into_iter()

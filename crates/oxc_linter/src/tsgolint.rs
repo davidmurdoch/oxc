@@ -875,7 +875,6 @@ pub fn is_content_mapped_file(path: &Path) -> bool {
 fn disabled_rules_in_content_mapped_file(path: &Path) -> &'static [&'static str] {
     match path.extension().and_then(OsStr::to_str) {
         Some("vue") => DISABLED_RULES_IN_VUE_FILES,
-        Some("svelte") => DISABLED_RULES_IN_SVELTE_FILES,
         Some("astro") => DISABLED_RULES_IN_ASTRO_FILES,
         _ => &[],
     }
@@ -884,11 +883,6 @@ fn disabled_rules_in_content_mapped_file(path: &Path) -> &'static [&'static str]
 // `no-confusing-void-expression` is not disabled: tsrs-lint skips a `return` that the Vue mapper
 // wrote for an inline handler such as `@click="select(item)"`.
 const DISABLED_RULES_IN_VUE_FILES: &[&str] = &[];
-const DISABLED_RULES_IN_SVELTE_FILES: &[&str] = &[
-    // Svelte types `$props()` as `any`, and every component destructures it, as in
-    // `let { a }: Props = $props()`. In immich, 328 of 459 reports were of this kind.
-    "no-unsafe-assignment",
-];
 const DISABLED_RULES_IN_ASTRO_FILES: &[&str] = &[
     // Astro types markup elements as `any`, so returning an element, as in
     // `items.map((item) => <li>{item}</li>)`, is reported. In starlight and withastro/docs, 30 of
@@ -2265,7 +2259,8 @@ mod test {
         use super::disabled_rules_in_content_mapped_file;
         use crate::rules::RULES;
 
-        for file in ["App.svelte", "App.astro"] {
+        assert!(disabled_rules_in_content_mapped_file(Path::new("App.svelte")).is_empty());
+        for file in ["App.astro"] {
             let disabled = disabled_rules_in_content_mapped_file(Path::new(file));
             assert!(!disabled.is_empty(), "{file}");
             for name in disabled {
