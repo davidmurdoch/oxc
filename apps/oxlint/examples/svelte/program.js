@@ -1,3 +1,6 @@
+import { analyze } from "@typescript-eslint/scope-manager";
+import { parse } from "@typescript-eslint/typescript-estree";
+import { visitorKeys } from "@typescript-eslint/visitor-keys";
 import ts from "typescript";
 import { dirname, resolve } from "node:path";
 import * as svelte from "svelte-eslint-parser";
@@ -5,6 +8,17 @@ import * as svelte from "svelte-eslint-parser";
 // CLI session only. A program represents one immutable snapshot of a configured
 // project. Do not retain one across editor requests or fix passes.
 const projects = new Map();
+
+// Only the throwaway pass used to construct a TS projection can omit
+// comments, tokens and node maps. The parser selects eligible scripts.
+// Keep the same syntax and module scope as the final typescript-eslint pass.
+const analysisParser = {
+  parseForESLint(source, options) {
+    const ast = parse(source, { ...options, tokens: false, comment: false });
+    ast.sourceType = options.sourceType;
+    return { ast, scopeManager: analyze(ast, { sourceType: ast.sourceType }), visitorKeys };
+  },
+};
 
 function build(config, parserOptions) {
   const host = ts.createCompilerHost({});
@@ -21,7 +35,10 @@ function build(config, parserOptions) {
   );
   if (parsed.errors.length) throw new Error(ts.formatDiagnostics(parsed.errors, host));
   const options = { ...parsed.options, allowNonTsExtensions: true, noEmit: true };
-  const compiler = ts.createCompilerHost(options, true);
+  // Let the compiler bind parents as it normally does. The checker is
+  // initialized before typed parser services consume any source file.
+  const compiler = ts.createCompilerHost(options);
+  const allowJs = options.allowJs ?? options.checkJs;
   // Prepared components are single-use. Older parsers and rune modules
   // keep the existing full parse path. Every linted file must still match
   // the exact projection used to construct the TypeScript source file.
@@ -33,7 +50,9 @@ function build(config, parserOptions) {
     if (text == null) return;
     // Use the parser's own projection, including runes and generated scopes.
     const settings = { ...parserOptions, filePath: file };
-    const prepared = file.endsWith(".svelte") ? svelte.prepareForESLint?.(text, settings) : null;
+    const prepared = file.endsWith(".svelte")
+      ? svelte.prepareForESLint?.(text, settings, analysisParser)
+      : null;
     const code = prepared?.virtualCode ?? svelte.parseForESLint(text, settings)._virtualScriptCode;
     if (typeof code !== "string")
       throw new Error("Svelte parser returned no virtual script for " + file);
@@ -41,8 +60,10 @@ function build(config, parserOptions) {
       file,
       code,
       language,
-      true,
-      file.endsWith(".js") ? ts.ScriptKind.JS : ts.ScriptKind.TS,
+      false,
+      (allowJs && prepared?.isJavaScript) || file.endsWith(".js")
+        ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS,
     );
     if (prepared) pending.set(snapshot, { text, prepared });
     return snapshot;

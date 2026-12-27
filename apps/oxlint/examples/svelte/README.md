@@ -112,6 +112,15 @@ parser's internal _virtualScriptCode field. A missing projection or a
 file outside the project is an error. Use projectService for editing,
 fixes or multiple projects. Select only one implementation of each rule.
 
+A parser with the prepareForESLint API can build the projection and use
+it once with the completed program. For a single TypeScript script the
+projection needs syntax and scope information. The adapter uses the same
+typescript-eslint release for that work. JavaScript, inserted separators
+and reactive declarations retain the ordinary preliminary parse as needed.
+The final lint parse always supplies the configured typed parser, including
+comments, tokens and both node maps. With allowJs, JavaScript components
+use JavaScript source files from the start, including scriptless templates.
+
 For a closed project the optional snapshot.js launcher reuses a successful
 clean report. Run from the project root, passing every lint target by
 name and a JSON config with no extends. For example

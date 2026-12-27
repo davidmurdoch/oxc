@@ -11,6 +11,9 @@
   },
   "dependencies": {
     "@typescript-eslint/parser": "8.76.0",
+    "@typescript-eslint/scope-manager": "8.76.0",
+    "@typescript-eslint/typescript-estree": "8.76.0",
+    "@typescript-eslint/visitor-keys": "8.76.0",
     "svelte-eslint-parser": "1.13.0"
   },
   "devDependencies": {

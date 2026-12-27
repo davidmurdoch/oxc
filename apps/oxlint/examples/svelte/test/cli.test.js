@@ -18,6 +18,8 @@ function fixture(t, files, rules, typed = false, mapped = false, settings = {}) 
     JSON.stringify({
       compilerOptions: {
         strict: true,
+        allowJs: typed === "program",
+        checkJs: typed === "program",
         target: "esnext",
         module: "esnext",
         moduleResolution: "bundler",
@@ -36,7 +38,10 @@ function fixture(t, files, rules, typed = false, mapped = false, settings = {}) 
       languagePlugins: [
         {
           name: "../index.js",
-          options: { projectService: typed, mapperProject: mapped ? "tsconfig.json" : undefined },
+          options:
+            typed === "program"
+              ? { program: "tsconfig.json" }
+              : { projectService: typed, mapperProject: mapped ? "tsconfig.json" : undefined },
         },
       ],
       jsPlugins: ["eslint-plugin-svelte", ...(typed ? ["../checks.js"] : [])],
@@ -530,3 +535,44 @@ test(
     );
   },
 );
+
+test("shared project retains JSDoc, template-only promises and typed script spans", (t) => {
+  const files = {
+    "JS.svelte":
+      "<script>/** @type {() => Promise<void>} */ let submit = () => Promise.resolve();</script>🐢<button onclick={() => {submit();}}>Run</button>",
+    "Bare.svelte": "😀<button onclick={() => {Promise.resolve(1);}}>Run</button>",
+    "Good.svelte":
+      '<script lang="ts">let {run}: {run:()=>Promise<void>} = $props();</script><button onclick={()=>void run()}>ok</button>',
+    "Mixed.svelte":
+      '<script module lang="ts">export const api=Promise.resolve</script>\r\n<script lang="ts">const value: number = JSON.parse("1");</script>{value}',
+  };
+  const f = fixture(
+    t,
+    files,
+    {
+      "checks/no-floating-promises": "error",
+      "checks/no-unsafe-assignment": "error",
+    },
+    "program",
+  );
+  const reports = f.run();
+  assert.deepEqual(
+    reports
+      .map((d) => {
+        const { offset, length } = d.labels[0].span;
+        return [
+          d.filename,
+          d.code,
+          Buffer.from(files[d.filename])
+            .subarray(offset, offset + length)
+            .toString(),
+        ];
+      })
+      .sort(),
+    [
+      ["Bare.svelte", "checks(no-floating-promises)", "Promise.resolve(1);"],
+      ["JS.svelte", "checks(no-floating-promises)", "submit();"],
+      ["Mixed.svelte", "checks(no-unsafe-assignment)", 'value: number = JSON.parse("1")'],
+    ],
+  );
+});
