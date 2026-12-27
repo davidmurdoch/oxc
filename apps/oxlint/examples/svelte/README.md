@@ -62,14 +62,16 @@ tsrs 7.1.0 missed a component promise and incorrectly narrowed a rune
 in a .svelte.ts file during development.
 
 Native rune tests require the companion patch on TSRS commit
-4e41eb73ea829ccc69af899fa52b660dc48e3ae6. It recognizes direct, typed
-object destructuring from the actual Svelte $props declaration. Unsafe
+4e41eb73ea829ccc69af899fa52b660dc48e3ae6. It recognizes typed object bindings and
+destructuring from the actual Svelte $props declaration. Unsafe
 defaults, unrelated assignments and locally defined functions remain
 subject to no-unsafe-assignment. For mutable $state and $state.raw
 identifiers it considers the declared type when checking the first
 condition of a $derived expression that can be reevaluated after a
 write. It preserves ordinary flow checks outside that expression.
-This is a rule-specific treatment of those rune patterns. The mapper
+This is a rule-specific treatment of those rune patterns. It treats a mapped statement beginning at a key operand as an
+identity use, and labels unsafe attribute values using their authored
+expression where the mapper generated a quoted property key. The mapper
 continues to supply source coordinates. The CLI flag --type-check
 additionally requests compiler diagnostics.
 

@@ -439,3 +439,48 @@ test("native expression checks visit template binding defaults and keys", (t) =>
     [1, 2, 3, 4, 4].map((line) => ["eslint(eqeqeq)", line]),
   );
 });
+
+test(
+  "native mapped props objects, promise keys and authored unsafe attributes",
+  { skip: !process.env.OXLINT_TSGOLINT_PATH },
+  (t) => {
+    const files = {
+      "Key.svelte": `<script lang="ts">
+let props: { text:string }=$props();
+const request=Promise.resolve(props.text);
+const raw: any = 1;
+request;
+</script>
+🐢{#key request}<input title={raw}/>{/key}
+{#key Promise.resolve(1)}<button onclick={()=>{Promise.resolve(2)}}>ok</button>{/key}
+{#await request then name}{name}{/await}`,
+    };
+    const f = fixture(
+      t,
+      files,
+      { "typescript/no-floating-promises": "error", "typescript/no-unsafe-assignment": "error" },
+      false,
+      true,
+    );
+    const reports = f.run("--type-aware", "--run-external-code");
+    assert.deepEqual(
+      reports
+        .map((d) => {
+          const { offset, length, line } = d.labels[0].span;
+          return [
+            d.code,
+            line,
+            Buffer.from(files[d.filename])
+              .subarray(offset, offset + length)
+              .toString(),
+          ];
+        })
+        .sort(),
+      [
+        ["typescript(no-floating-promises)", 5, "request"],
+        ["typescript(no-floating-promises)", 8, "Promise.resolve(2)"],
+        ["typescript(no-unsafe-assignment)", 7, "raw"],
+      ].sort(),
+    );
+  },
+);
