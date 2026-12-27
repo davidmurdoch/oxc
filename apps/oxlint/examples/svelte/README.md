@@ -61,7 +61,10 @@ This verifies that the application and the svelte2tsx helper declarations
 resolve the same version of Svelte. Different versions can silently
 change a contextual snippet parameter from string to any. Install the
 mapper in the target workspace with the same Svelte peer as the app.
-The check follows Node resolution for the standard mapper. It cannot
+The check follows Node resolution for the standard mapper. When the
+parser provides a TypeScript program it also checks the Svelte declaration
+files in that initial program for a mismatched transitive peer. Without
+parser services only the direct resolutions are checked. It cannot
 account for arbitrary aliases, custom mappers or separate configs in
 other workspaces. Run each configured project separately. A JS-only
 setup does not need this option.

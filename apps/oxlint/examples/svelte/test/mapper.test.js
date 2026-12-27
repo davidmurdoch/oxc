@@ -20,6 +20,14 @@ test("check the version seen by mapper helpers, including nested installations",
   const mapper = mockPackage(root, "@sveltejs/ts-content-mapper", "0.2.2");
   mockPackage(mapper, "svelte2tsx", "0.7.68");
   assert.doesNotThrow(() => mapperInputs(config));
+  const nested = join(root, "transitive");
+  const fileName = join(nested, "node_modules", "svelte", "types", "index.d.ts");
+  const program = { getSourceFiles: () => [{ fileName }] };
+  mockPackage(nested, "svelte", "5.62.0");
+  assert.doesNotThrow(() => mapperInputs(config));
+  assert.throws(() => mapperInputs(config, program), /Svelte type versions differ/);
+  mockPackage(nested, "svelte", "5.63.0");
+  assert.doesNotThrow(() => mapperInputs(config, program));
   // Resolve a fresh project path to avoid the Node package resolution cache.
   const other = join(root, "other");
   mockPackage(other, "svelte", "5.62.0");

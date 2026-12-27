@@ -131,11 +131,6 @@ export default {
   defaultFiles: [".svelte", ".svelte.ts", ".svelte.js"],
   visitorKeys: { nodes },
   parse(filePath, sourceText, options) {
-    const project = options?.mapperProject;
-    if (project && !verifiedProjects.has(project)) {
-      mapperInputs(project);
-      verifiedProjects.add(project);
-    }
     const settings = {
       filePath,
       parser,
@@ -149,11 +144,18 @@ export default {
       tokens: true,
       comment: true,
     };
-    if (options?.program) return parseWithProgram(sourceText, settings, options.program);
-    return parseForESLint(sourceText, {
-      ...settings,
-      projectService: options?.projectService ?? false,
-    });
+    const parsed = options?.program
+      ? parseWithProgram(sourceText, settings, options.program)
+      : parseForESLint(sourceText, {
+          ...settings,
+          projectService: options?.projectService ?? false,
+        });
+    const project = options?.mapperProject;
+    if (project && !verifiedProjects.has(project)) {
+      mapperInputs(project, parsed.services?.program);
+      verifiedProjects.add(project);
+    }
+    return parsed;
   },
   load(filePath, parsed) {
     const { ast, scopeManager, services } = parsed;

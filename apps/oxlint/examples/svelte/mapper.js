@@ -1,11 +1,11 @@
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 // The project and the ambient helpers emitted by svelte2tsx resolve
 // Svelte independently. A split can turn a typed snippet parameter into
 // any even when the component type checks without errors.
-export function mapperInputs(project) {
+export function mapperInputs(project, program) {
   const config = resolve(project);
   const fromProject = createRequire(config);
   const mapper = fromProject.resolve("@sveltejs/ts-content-mapper/package.json");
@@ -14,11 +14,21 @@ export function mapperInputs(project) {
   const helpers = createRequire(transform).resolve("svelte/package.json");
   const version = (path) => JSON.parse(readFileSync(path, "utf8")).version;
   const appVersion = version(app);
-  const helperVersion = version(helpers);
-  if (appVersion !== helperVersion) {
-    throw new Error(
-      `Svelte type versions differ. Project ${appVersion} (${app}), mapper helpers ${helperVersion} (${helpers}). Install the mapper with the project's Svelte version.`,
-    );
+  // A framework dependency can add an older ambient declaration even
+  // when both direct resolutions agree. Check only declarations loaded
+  // in this program. Unused versions elsewhere in a monorepo are fine.
+  const manifests = new Set([helpers]);
+  for (const { fileName } of program?.getSourceFiles() ?? []) {
+    if (fileName.replaceAll("\\", "/").endsWith("/svelte/types/index.d.ts"))
+      manifests.add(resolve(dirname(fileName), "../package.json"));
   }
-  return [config, mapper, transform, app, helpers];
+  for (const path of manifests) {
+    const other = version(path);
+    if (appVersion !== other) {
+      throw new Error(
+        `Svelte type versions differ. Project ${appVersion} (${app}), loaded ${other} (${path}). Align the mapper and transitive Svelte dependencies with the project.`,
+      );
+    }
+  }
+  return [config, mapper, transform, app, ...manifests];
 }
