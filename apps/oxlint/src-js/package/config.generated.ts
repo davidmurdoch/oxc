@@ -36,6 +36,32 @@ export type ExternalPluginEntry =
        */
       specifier: string;
     };
+export type LanguagePluginEntry =
+  | string
+  | {
+      /**
+       * Package name or path of the language plugin.
+       *
+       * If you also set `specifier`, then `name` is a custom name for the plugin at `specifier`.
+       */
+      name: string;
+      /**
+       * Options passed to the `parse` and `load` functions of the plugin.
+       */
+      options?: {
+        [k: string]: unknown | undefined;
+      };
+      /**
+       * Glob patterns of the files that this plugin parses, relative to the directory of the config file.
+       *
+       * If you do not set `pattern`, the plugin parses the files in its `defaultFiles` list.
+       */
+      pattern?: string | string[];
+      /**
+       * Path or package name of the language plugin
+       */
+      specifier?: string;
+    };
 /**
  * A set of glob patterns.
  * Patterns are matched against paths relative to the configuration file's directory.
@@ -661,8 +687,43 @@ export interface Oxlintrc {
    *   }
    * }
    * ```
+   *
+   * Disable comments can name a rule of an aliased JS plugin with the alias or with the
+   * plugin's own name. The plugin's own name is its `meta.name`, or else its package name,
+   * without a prefix such as `eslint-plugin-`. In the example above,
+   * `// eslint-disable-next-line import-js/no-unresolved` and
+   * `// eslint-disable-next-line import/no-unresolved` both disable the `no-unresolved` rule of
+   * eslint-plugin-import. So the existing disable comments of a project that uses ESLint keep
+   * working. In `rules`, the names stay separate: `import/...` is a native rule, and
+   * `import-js/...` is a rule of the JS plugin.
    */
   jsPlugins?: null | ExternalPluginEntry[];
+  /**
+   * Language plugins, which parse files of other languages, such as Vue single-file
+   * components, so that JS plugin rules can lint the whole file.
+   *
+   * Each entry is a package name or a path, or an object with `name` and optional
+   * `specifier`, `pattern`, and `options`. A plugin parses the files that match its
+   * `pattern`. If you do not set `pattern`, the plugin parses the files in its
+   * `defaultFiles` list. Each file can match only one language plugin.
+   *
+   * Note: Language plugins are experimental and not subject to semver.
+   *
+   * Example:
+   *
+   * ```json
+   * {
+   *   "languagePlugins": [
+   *     "vue-language-plugin",
+   *     {
+   *       "name": "svelte-language-plugin",
+   *       "pattern": "src/** /*.svelte"
+   *     }
+   *   ]
+   * }
+   * ```
+   */
+  languagePlugins?: null | LanguagePluginEntry[];
   /**
    * Oxlint config options.
    */

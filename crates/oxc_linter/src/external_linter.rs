@@ -13,7 +13,7 @@ use serde::{Serialize, Serializer, ser::SerializeMap};
 
 #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
 use crate::{
-    config::{OxlintEnv, OxlintGlobals},
+    config::{LintConfig, OxlintEnv, OxlintGlobals},
     context::ContextHost,
 };
 
@@ -71,12 +71,148 @@ pub type ExternalLinterLintFileCb = Arc<
     >,
 >;
 
+pub type ExternalLinterLoadLanguagePluginCb = Arc<
+    Box<
+        dyn Fn(
+                // File URL to load the language plugin from
+                String,
+                // Alias from the config, or `None`
+                Option<String>,
+                // Workspace URI (e.g. `file:///path/to/workspace`).
+                // `None` in CLI mode (single workspace), `Some` in LSP mode.
+                Option<String>,
+            ) -> Result<LoadLanguagePluginResult, String>
+            + Send
+            + Sync,
+    >,
+>;
+
+/// Arguments of the `lintLanguageFile` JS callback.
+#[derive(Debug)]
+pub struct LintLanguageFileArgs {
+    /// Absolute path of the file.
+    pub file_path: String,
+    /// ID of the language plugin that parses the file.
+    pub plugin_id: u32,
+    /// Options of the language plugin entry, as JSON.
+    pub plugin_options_json: Arc<str>,
+    /// Source text of the whole file, without a BOM.
+    pub source_text: String,
+    /// Whether the file starts with a BOM.
+    pub has_bom: bool,
+    /// Rule IDs of the JS plugin rules to run.
+    pub rule_ids: Vec<u32>,
+    /// Options IDs, in the same order as `rule_ids`.
+    pub options_ids: Vec<u32>,
+    /// Settings, as JSON.
+    pub settings_json: String,
+    /// Globals and envs, as JSON.
+    pub globals_json: String,
+    /// Whether to collect per-rule timing information.
+    pub collect_timings: bool,
+    /// Workspace URI. `None` in CLI mode.
+    pub workspace_uri: Option<String>,
+}
+
+pub type ExternalLinterLintLanguageFileCb = Arc<
+    Box<
+        dyn Fn(LintLanguageFileArgs) -> Result<LintLanguageFileOutput, LintFileFailure>
+            + Send
+            + Sync,
+    >,
+>;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadLanguagePluginResult {
+    /// ID that JS gave the plugin. IDs start at 0 and increase by 1.
+    pub id: u32,
+    /// Name of the plugin.
+    pub name: String,
+    /// The `defaultFiles` list of the plugin.
+    pub default_files: Vec<String>,
+}
+
+/// Result of linting a file with a language plugin.
+///
+/// Offsets are UTF-16 offsets in the whole file.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LintLanguageFileOutput {
+    /// Reports of the JS plugin rules.
+    pub diagnostics: Vec<LintFileResult>,
+    pub timings: Option<LintFileTimings>,
+    /// References from the markup to top-level script variables.
+    /// `None` if the plugin does not return them.
+    #[serde(default)]
+    pub markup_references: Option<Vec<MarkupReference>>,
+    /// Comments in the markup.
+    #[serde(default)]
+    pub markup_comments: Vec<MarkupComment>,
+    /// The syntax error that `parse` of the plugin threw, if it has a position.
+    /// Then no rule ran, and the other fields are empty.
+    #[serde(default)]
+    pub parse_error: Option<LanguageParseError>,
+}
+
+/// A syntax error in a file of a language plugin.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LanguageParseError {
+    pub message: String,
+    /// UTF-16 offset in the whole file.
+    pub offset: u32,
+}
+
+/// A reference from the markup of a file to a top-level variable of its script.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkupReference {
+    /// Name of the variable.
+    pub name: String,
+    /// How the markup uses the variable.
+    pub kind: MarkupReferenceKind,
+    /// Start of the reference (UTF-16 offset).
+    pub start: u32,
+    /// End of the reference (UTF-16 offset).
+    pub end: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MarkupReferenceKind {
+    Read,
+    Write,
+    ReadWrite,
+    Type,
+}
+
+/// A comment in the markup of a file, such as `<!-- eslint-disable-next-line -->`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkupComment {
+    /// Start of the whole comment, including its delimiters (UTF-16 offset).
+    pub start: u32,
+    /// End of the whole comment, including its delimiters (UTF-16 offset).
+    pub end: u32,
+    /// Text of the comment, without its delimiters.
+    pub text: String,
+    /// End of the scope of this comment: the offset where its block directive (`eslint-disable`
+    /// without `-line`) stops applying (UTF-16 offset). `None` is the end of the file. Comments with
+    /// the same `scope_end` are in one scope, and an `eslint-enable` comment ends only the
+    /// `eslint-disable` comments of its scope.
+    pub scope_end: Option<u32>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadPluginResult {
     pub name: String,
     pub offset: usize,
     pub rule_names: Vec<String>,
+    /// The normalized `meta.name` of the plugin, if it defines one. With an alias, this can
+    /// differ from `name`.
+    #[serde(default)]
+    pub meta_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -295,6 +431,15 @@ pub struct ExternalLinter {
     pub(crate) lint_file: ExternalLinterLintFileCb,
     pub create_workspace: ExternalLinterCreateWorkspaceCb,
     pub destroy_workspace: ExternalLinterDestroyWorkspaceCb,
+    /// Callbacks for language plugins. `None` if the host does not support language plugins.
+    pub(crate) language_plugins: Option<ExternalLanguagePluginCbs>,
+}
+
+/// Callbacks for language plugins.
+#[derive(Clone)]
+pub struct ExternalLanguagePluginCbs {
+    pub(crate) load_language_plugin: ExternalLinterLoadLanguagePluginCb,
+    pub(crate) lint_language_file: ExternalLinterLintLanguageFileCb,
 }
 
 impl ExternalLinter {
@@ -305,7 +450,26 @@ impl ExternalLinter {
         create_workspace: ExternalLinterCreateWorkspaceCb,
         destroy_workspace: ExternalLinterDestroyWorkspaceCb,
     ) -> Self {
-        Self { load_plugin, setup_rule_configs, lint_file, create_workspace, destroy_workspace }
+        Self {
+            load_plugin,
+            setup_rule_configs,
+            lint_file,
+            create_workspace,
+            destroy_workspace,
+            language_plugins: None,
+        }
+    }
+
+    /// Add the callbacks for language plugins.
+    #[must_use]
+    pub fn with_language_plugins(
+        mut self,
+        load_language_plugin: ExternalLinterLoadLanguagePluginCb,
+        lint_language_file: ExternalLinterLintLanguageFileCb,
+    ) -> Self {
+        self.language_plugins =
+            Some(ExternalLanguagePluginCbs { load_language_plugin, lint_language_file });
+        self
     }
 }
 
@@ -330,6 +494,10 @@ pub struct GlobalsAndEnvs<'c> {
 impl<'c> GlobalsAndEnvs<'c> {
     pub fn new(ctx_host: &'c ContextHost<'_>) -> Self {
         Self { globals: ctx_host.globals(), envs: EnabledEnvs(ctx_host.env()) }
+    }
+
+    pub fn from_config(config: &'c LintConfig) -> Self {
+        Self { globals: &config.globals, envs: EnabledEnvs(&config.env) }
     }
 }
 

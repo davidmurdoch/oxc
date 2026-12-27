@@ -9,7 +9,8 @@ use std::{
 use oxc_allocator::{Allocator, ArenaBox};
 use oxc_parser::Token;
 use oxc_semantic::Semantic;
-use oxc_span::SourceType;
+use oxc_span::{SourceType, Span};
+use rustc_hash::FxHashMap;
 
 use crate::{
     AllowWarnDeny, FrameworkFlags,
@@ -121,6 +122,67 @@ impl Default for ContextSubHostOptions<'_> {
     }
 }
 
+/// How the markup of a file uses a top-level variable of its script, from the
+/// `markupReferences` of a language plugin.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MarkupUse {
+    /// The markup reads the variable, or uses it as a type.
+    pub read: bool,
+    /// The markup assigns to the variable.
+    pub write: bool,
+}
+
+/// The top-level variables of a file's script that its markup uses.
+#[derive(Debug, Default)]
+pub struct MarkupUses {
+    uses: FxHashMap<String, MarkupUse>,
+    /// If `true`, only the first section can be used by the markup (the frontmatter of an Astro
+    /// file). Other `<script>` blocks of Astro files are separate client scripts.
+    first_section_only: bool,
+    /// Unresolved references of each section, by name, if the sections share one scope.
+    /// For example, `<script setup>` of a Vue file can use the variables of its `<script>`, and the
+    /// instance `<script>` of a Svelte file can use the variables of its `<script module>`.
+    section_uses: Vec<FxHashMap<String, MarkupUse>>,
+}
+
+impl MarkupUses {
+    pub(crate) fn new(
+        references: &[crate::external_linter::MarkupReference],
+        first_section_only: bool,
+    ) -> Self {
+        use crate::external_linter::MarkupReferenceKind;
+        let mut uses = FxHashMap::<String, MarkupUse>::default();
+        for reference in references {
+            let entry = uses.entry(reference.name.clone()).or_default();
+            match reference.kind {
+                MarkupReferenceKind::Read | MarkupReferenceKind::Type => entry.read = true,
+                MarkupReferenceKind::Write => entry.write = true,
+                MarkupReferenceKind::ReadWrite => {
+                    entry.read = true;
+                    entry.write = true;
+                }
+            }
+        }
+        Self { uses, first_section_only, section_uses: vec![] }
+    }
+}
+
+/// The uses of names that a section does not declare, such as the variables of another section.
+fn unresolved_uses(semantic: &Semantic<'_>) -> FxHashMap<String, MarkupUse> {
+    let scoping = semantic.scoping();
+    let mut uses = FxHashMap::<String, MarkupUse>::default();
+    for (name, reference_ids) in scoping.root_unresolved_references() {
+        let mut entry = MarkupUse::default();
+        for &reference_id in reference_ids {
+            let flags = scoping.get_reference(reference_id).flags();
+            entry.read |= flags.is_read() || flags.is_type();
+            entry.write |= flags.is_write();
+        }
+        uses.insert(name.as_str().to_string(), entry);
+    }
+    uses
+}
+
 /// Stores shared information about a file being linted.
 ///
 /// When linting a file, there are a number of shared resources that are
@@ -182,6 +244,9 @@ pub struct ContextHost<'a> {
     /// Config-derived environment additions for that shared run (from the
     /// `react/capitalized-calls` rule's options).
     react_compiler_env_options: Option<Arc<ReactCompilerEnvOptions>>,
+    /// Uses of top-level script variables in the markup of the file. `None` if no language
+    /// plugin returned `markupReferences` for the file.
+    markup_uses: Option<MarkupUses>,
 }
 
 impl std::fmt::Debug for ContextHost<'_> {
@@ -223,6 +288,7 @@ impl<'a> ContextHost<'a> {
             react_compiler_results: OnceCell::new(),
             react_compiler_should_run: Cell::new(None),
             react_compiler_env_options: None,
+            markup_uses: None,
         }
         .sniff_for_frameworks()
     }
@@ -236,6 +302,51 @@ impl<'a> ContextHost<'a> {
     ) -> Self {
         self.react_compiler_env_options = Some(env_options);
         self
+    }
+
+    /// Set the uses of top-level script variables in the markup of the file.
+    ///
+    /// Unless only the first section can be used by the markup (Astro), the sections of the file
+    /// share one scope, as in the ESLint parsers of Vue and Svelte. So the unresolved references of
+    /// each section also count as uses of the variables of the other sections.
+    pub(crate) fn with_markup_uses(mut self, mut markup_uses: Option<MarkupUses>) -> Self {
+        if let Some(markup_uses) = &mut markup_uses
+            && !markup_uses.first_section_only
+            && self.sub_hosts.len() > 1
+        {
+            markup_uses.section_uses =
+                self.sub_hosts.iter().map(|sub_host| unresolved_uses(&sub_host.semantic)).collect();
+        }
+        self.markup_uses = markup_uses;
+        self
+    }
+
+    /// Returns `true` if a language plugin returned the markup references of this file.
+    /// Then rules such as `no-unused-vars` can see which variables the markup uses.
+    pub fn has_markup_references(&self) -> bool {
+        self.markup_uses.is_some()
+    }
+
+    /// How the markup, and the other sections of the file, use the top-level variable `name` of
+    /// the current section.
+    pub(crate) fn markup_use(&self, name: &str) -> Option<MarkupUse> {
+        let markup_uses = self.markup_uses.as_ref()?;
+        let current_index = self.current_sub_host_index.get();
+        if markup_uses.first_section_only && current_index != 0 {
+            return None;
+        }
+        let mut result = markup_uses.uses.get(name).copied();
+        for (index, section_uses) in markup_uses.section_uses.iter().enumerate() {
+            if index == current_index {
+                continue;
+            }
+            if let Some(section_use) = section_uses.get(name) {
+                let entry = result.get_or_insert_default();
+                entry.read |= section_use.read;
+                entry.write |= section_use.write;
+            }
+        }
+        result
     }
 
     /// Config-derived environment additions for the shared React Compiler run.
@@ -354,10 +465,84 @@ impl<'a> ContextHost<'a> {
             let source_text = self.source_text();
             diagnostic.add_ignore_fix(self.current_sub_host().source_text_offset, source_text);
         }
+        self.push_diagnostic_without_ignore_fix(diagnostic);
+    }
+
+    /// Add a report of a JS plugin rule. The ignore fixes name the rule `directive_rule_name`,
+    /// which can differ from the code of the report: for a plugin that is loaded under an alias,
+    /// it is the name with the plugin's own name, which ESLint also understands.
+    pub(crate) fn push_external_rule_diagnostic(
+        &self,
+        mut diagnostic: Message,
+        directive_rule_name: &str,
+    ) {
+        if self.with_ignore_fixes {
+            let source_text = self.source_text();
+            diagnostic.add_ignore_fix_with_rule_name(
+                directive_rule_name,
+                self.current_sub_host().source_text_offset,
+                source_text,
+            );
+        }
+        self.push_diagnostic_without_ignore_fix(diagnostic);
+    }
+
+    #[inline]
+    fn push_diagnostic_without_ignore_fix(&self, mut diagnostic: Message) {
         if self.current_sub_host().source_text_offset != 0 {
             diagnostic.move_offset(self.current_sub_host().source_text_offset);
         }
         self.diagnostics.borrow_mut().push(diagnostic);
+    }
+
+    /// Add the reports of JS plugin rules that ran on the syntax tree of a language plugin.
+    ///
+    /// Each item is a report with spans in the whole file, and the `plugin/rule` name of its rule
+    /// (`None` for errors that are not reports of a rule). A disable directive applies to a report
+    /// if the directive is in the section (`<script>` block) where the report starts, as for the
+    /// reports of native rules.
+    ///
+    /// `markup_directives` are the directives of the markup comments, with spans in the whole file.
+    /// They apply after the directives of the sections.
+    pub(crate) fn add_language_file_diagnostics(
+        &self,
+        diagnostics: Vec<(Message, Vec<String>)>,
+        markup_directives: Option<&DisableDirectives>,
+    ) {
+        let mut out = self.diagnostics.borrow_mut();
+        for (message, rule_names) in diagnostics {
+            if !rule_names.is_empty() {
+                let Span { start, end, .. } = message.span;
+                let section = self.sub_hosts.iter().find(|sub_host| {
+                    let offset = sub_host.source_text_offset;
+                    #[expect(clippy::cast_possible_truncation)]
+                    let section_end = offset + sub_host.source_text().len() as u32;
+                    start >= offset && start <= section_end
+                });
+                if let Some(section) = section {
+                    let offset = section.source_text_offset;
+                    let span = Span::new(start - offset, end.saturating_sub(offset));
+                    if section.disable_directives.contains_any(&rule_names, span) {
+                        continue;
+                    }
+                }
+                if markup_directives
+                    .is_some_and(|directives| directives.contains_any(&rule_names, message.span))
+                {
+                    continue;
+                }
+            }
+            out.push(message);
+        }
+    }
+
+    /// Remove the reports of native rules that a directive in a markup comment covers.
+    /// The spans of the reports and of `markup_directives` are positions in the whole file.
+    pub(crate) fn apply_markup_directives(&self, markup_directives: &DisableDirectives) {
+        self.diagnostics.borrow_mut().retain(|message| {
+            let Some(rule_name) = message.error.code.number.as_deref() else { return true };
+            !markup_directives.contains(rule_name, message.span)
+        });
     }
 
     // Append a list of diagnostics. Only used in report_unused_directives.
@@ -423,6 +608,28 @@ impl<'a> ContextHost<'a> {
             self.sub_hosts.len()
         );
         self.sub_hosts.into_iter().next().map(|sub_host| sub_host.disable_directives)
+    }
+
+    /// Take ownership of the disable directives of all sub hosts, merged into one table whose
+    /// spans are positions in the whole file. This consumes the `ContextHost`.
+    ///
+    /// Use this for files with more than one section, such as Vue, Svelte, and Astro files.
+    pub fn into_merged_disable_directives(self) -> DisableDirectives {
+        self.into_merged_disable_directives_with(None)
+    }
+
+    /// Same as [`ContextHost::into_merged_disable_directives`], and also merges the directives of
+    /// the markup comments (with spans in the whole file), if any.
+    pub(crate) fn into_merged_disable_directives_with(
+        self,
+        markup_directives: Option<DisableDirectives>,
+    ) -> DisableDirectives {
+        DisableDirectives::merge_sections(
+            self.sub_hosts
+                .into_iter()
+                .map(|sub_host| (sub_host.disable_directives, sub_host.source_text_offset))
+                .chain(markup_directives.map(|directives| (directives, 0))),
+        )
     }
 
     #[cfg(debug_assertions)]

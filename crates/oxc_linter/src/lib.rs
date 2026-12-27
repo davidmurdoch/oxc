@@ -57,6 +57,7 @@ mod fixer;
 mod frameworks;
 mod globals;
 mod module_graph_scc;
+mod language_file;
 mod module_graph_visitor;
 mod module_record;
 mod options;
@@ -90,15 +91,21 @@ pub use crate::{
     config::{
         Config, ConfigBuilderError, ConfigStore, ConfigStoreBuilder, ESLintRule, LintIgnoreMatcher,
         LintPlugins, OxlintOptions, Oxlintrc, ResolvedLinterState, RuleConfig,
+        LanguagePluginBinding, LanguagePluginEntry, LanguagePluginMatch,
     },
     context::{ContextSubHost, ContextSubHostOptions, LintContext},
     external_linter::{
         ExternalLinter, ExternalLinterCreateWorkspaceCb, ExternalLinterDestroyWorkspaceCb,
-        ExternalLinterLintFileCb, ExternalLinterLoadPluginCb, ExternalLinterSetupRuleConfigsCb,
-        JsFix, LintFileFailure, LintFileOutput, LintFileResult, LintFileTiming, LintFileTimings,
-        LoadPluginResult, convert_and_merge_js_fixes,
+        ExternalLinterLintFileCb, ExternalLinterLintLanguageFileCb,
+        ExternalLinterLoadLanguagePluginCb, ExternalLinterLoadPluginCb,
+        ExternalLinterSetupRuleConfigsCb, JsFix, LanguageParseError, LintFileFailure,
+        LintFileOutput, LintFileResult, LintFileTiming, LintFileTimings, LintLanguageFileArgs,
+        LintLanguageFileOutput, LoadLanguagePluginResult, LoadPluginResult, MarkupComment,
+        MarkupReference, MarkupReferenceKind, convert_and_merge_js_fixes,
     },
-    external_plugin_store::{ExternalOptionsId, ExternalPluginStore, ExternalRuleId},
+    external_plugin_store::{
+        ExternalOptionsId, ExternalPluginStore, ExternalRuleId, LanguagePluginId,
+    },
     fixer::{Fix, FixKind, Fixer, Message, PossibleFixes, oxc_code_short_canonical_name},
     frameworks::FrameworkFlags,
     lint_runner::{DirectivesStore, LintRunner, LintRunnerBuilder},
@@ -112,12 +119,12 @@ pub use crate::{
     service::{LintService, LintServiceOptions, OsFileSystem, RuntimeFileSystem},
     suppression::{OxlintSuppressionFileAction, SuppressionManager},
     timing::{RuleTimingRecord, RuleTimingSource, RuleTimingStore},
-    tsgolint::{TsGoLintRun, TsGoLintState},
+    tsgolint::{TsGoLintRun, TsGoLintState, TypeAwareNotice},
     utils::read_to_string,
 };
 use crate::{
     config::{LintConfig, OxlintEnv, OxlintGlobals, OxlintSettings},
-    context::ContextHost,
+    context::{ContextHost, MarkupUses},
     fixer::CompositeFix,
     loader::LINT_PARTIAL_LOADER_EXTENSIONS,
     rules::RuleEnum,
@@ -311,6 +318,13 @@ impl Linter {
         self
     }
 
+    /// See [`LintOptions::type_aware_partial_loader_files`].
+    #[must_use]
+    pub fn with_type_aware_partial_loader_files(mut self, yes: bool) -> Self {
+        self.options.type_aware_partial_loader_files = yes;
+        self
+    }
+
     pub(crate) fn options(&self) -> &LintOptions {
         &self.options
     }
@@ -339,10 +353,19 @@ impl Linter {
         context_sub_hosts: Vec<ContextSubHost<'a>>,
         allocator: &'a Allocator,
     ) -> Vec<Message> {
-        self.run_with_disable_directives::<false>(path, context_sub_hosts, allocator, None, None).0
+        self.run_impl::<false>(path, None, context_sub_hosts, allocator, None, None, false).0
     }
 
     /// Same as `run` but also returns the disable directives for the file
+    ///
+    /// `source_text` is the source text of the whole file. If a language plugin parses the file,
+    /// JS plugin rules run on the plugin's syntax tree of the whole file, instead of on each section.
+    ///
+    /// For files with more than one section (Vue, Svelte, and Astro files), directives are returned
+    /// only if [`LintOptions::type_aware_partial_loader_files`] is set. Then they have spans in the
+    /// whole file, and this function does not report unused directives: the caller reports them,
+    /// after type-aware linting has used the directives. Otherwise this function reports unused
+    /// directives of these files and returns `None` for them.
     ///
     /// # Parameters
     /// - `js_allocator_pool`: Optional pool of fixed-size allocators for copying AST before JS transfer.
@@ -354,17 +377,61 @@ impl Linter {
     pub fn run_with_disable_directives<'a, const TIMINGS: bool>(
         &self,
         path: &Path,
+        source_text: &'a str,
         context_sub_hosts: Vec<ContextSubHost<'a>>,
         allocator: &'a Allocator,
         js_allocator_pool: Option<&AllocatorPool>,
         rule_timing_store: Option<&RuleTimingStore>,
     ) -> (Vec<Message>, Option<DisableDirectives>) {
+        self.run_impl::<TIMINGS>(
+            path,
+            Some(source_text),
+            context_sub_hosts,
+            allocator,
+            js_allocator_pool,
+            rule_timing_store,
+            true,
+        )
+    }
+
+    /// If `return_directives` is `false`, unused directives in files with more than one section
+    /// are reported here, and no directives are returned for those files.
+    #[expect(clippy::too_many_arguments)]
+    fn run_impl<'a, const TIMINGS: bool>(
+        &self,
+        path: &Path,
+        source_text: Option<&'a str>,
+        context_sub_hosts: Vec<ContextSubHost<'a>>,
+        allocator: &'a Allocator,
+        js_allocator_pool: Option<&AllocatorPool>,
+        rule_timing_store: Option<&RuleTimingStore>,
+        return_directives: bool,
+    ) -> (Vec<Message>, Option<DisableDirectives>) {
         let ResolvedLinterState { rules, config, external_rules, react_compiler_env_options } =
             self.config.resolve(path);
         let mut timing_recorder = TIMINGS.then(|| RuleTimingRecorder::with_capacity(rules.len()));
 
+        // If a language plugin parses the file, run JS plugin rules on the plugin's syntax tree first.
+        // Their reports are added after the native rules have run.
+        let (language_file, language_plugin_error) = self.lint_with_language_plugin(
+            path,
+            source_text,
+            &external_rules,
+            &config,
+            rule_timing_store,
+        );
+        // Directives in the comments of the markup, such as `<!-- eslint-disable -->`, and the uses
+        // of top-level script variables in the markup.
+        let markup_directives = language_file.as_ref().zip(source_text).and_then(|(file, text)| {
+            file.markup_directives(text, self.respect_eslint_disable_directives())
+        });
+        let markup_uses =
+            language_file.as_ref().and_then(|file| file.markup_references.as_deref()).map(
+                |references| markup_uses_of_file(path, source_text, &context_sub_hosts, references),
+            );
+
         let mut host = ContextHost::new(path, context_sub_hosts, allocator, self.options, config)
-            .with_react_compiler_env_options(react_compiler_env_options);
+            .with_react_compiler_env_options(react_compiler_env_options).with_markup_uses(markup_uses);
         if self.options.fix.is_some() && !self.options.with_ignore_fixes {
             host.automatic_fix_rules = Some(std::sync::Arc::clone(&rules));
         }
@@ -478,29 +545,53 @@ impl Linter {
             }
         }
 
-        // Pass 2: Run JS plugin rules on every sub host in turn
-        ctx_host.rewind_sub_hosts();
-        loop {
-            self.run_external_rules(
-                &external_rules,
-                path,
-                &mut ctx_host,
-                allocator,
-                js_allocator_pool,
-                rule_timing_store,
-            );
-
-            if !ctx_host.next_sub_host() {
-                break;
-            }
+        // Directives in markup comments apply to native rules in all sections.
+        if let Some(markup_directives) = &markup_directives {
+            ctx_host.apply_markup_directives(markup_directives);
         }
 
+        // Pass 2: Run JS plugin rules on every sub host in turn.
+        // If a language plugin parsed the file, JS plugin rules have already run on the whole file,
+        // so add their reports instead.
+        if let Some(language_file) = language_file {
+            ctx_host.add_language_file_diagnostics(
+                language_file.diagnostics,
+                markup_directives.as_ref(),
+            );
+        } else {
+            ctx_host.rewind_sub_hosts();
+            loop {
+                self.run_external_rules(
+                    &external_rules,
+                    path,
+                    &mut ctx_host,
+                    allocator,
+                    js_allocator_pool,
+                    rule_timing_store,
+                );
+
+                if !ctx_host.next_sub_host() {
+                    break;
+                }
+            }
+        }
+        if let Some(error) = language_plugin_error {
+            ctx_host.add_language_file_diagnostics(vec![(error, vec![])], None);
+        }
+
+        // Partial loader files (Vue/Astro/Svelte) return their directives only if the type-aware
+        // backend also lints them. Otherwise their unused directives are reported here, so that
+        // their fixes are applied together with the other fixes of the file.
+        let return_partial_loader_directives =
+            return_directives && self.options.type_aware_partial_loader_files;
+
         // Pass 3: Report unused enable/disable directives for every sub host.
-        // Reporting unused directives is handled differently with type-aware linting,
-        // so this only applies to partial loader files (Vue/Astro/Svelte).
+        // For other files, and for partial loader files whose directives are returned, the caller
+        // reports unused directives after type-aware linting.
         if let Some(severity) = self.options.report_unused_directive
             && severity.is_warn_deny()
             && is_partial_loader_file
+            && !return_partial_loader_directives
         {
             ctx_host.rewind_sub_hosts();
             loop {
@@ -510,13 +601,37 @@ impl Linter {
                     break;
                 }
             }
+            // Unused directives in markup comments have no fix: the comment syntax of the markup
+            // is not known here.
+            if let Some(markup_directives) = &markup_directives {
+                let messages = create_unused_directives_messages(markup_directives, severity, None);
+                ctx_host.add_language_file_diagnostics(
+                    messages.into_iter().map(|message| (message, vec![])).collect(),
+                    None,
+                );
+            }
         }
 
         let diagnostics = ctx_host.take_diagnostics();
-        let disable_directives = if is_partial_loader_file {
+        let disable_directives = if !return_directives {
             None
+        } else if is_partial_loader_file {
+            return_partial_loader_directives.then(|| {
+                Rc::try_unwrap(ctx_host)
+                    .unwrap()
+                    .into_merged_disable_directives_with(markup_directives)
+            })
         } else {
-            Rc::try_unwrap(ctx_host).unwrap().into_disable_directives()
+            let directives = Rc::try_unwrap(ctx_host).unwrap().into_disable_directives();
+            match (directives, markup_directives) {
+                (Some(directives), Some(markup_directives)) => {
+                    Some(DisableDirectives::merge_sections([
+                        (directives, 0),
+                        (markup_directives, 0),
+                    ]))
+                }
+                (directives, markup_directives) => directives.or(markup_directives),
+            }
         };
 
         let result = (diagnostics, disable_directives);
@@ -533,6 +648,100 @@ impl Linter {
             );
         }
         result
+    }
+
+    /// Lint a file that has no script sections, such as a Vue file with only a `<template>`,
+    /// with its language plugin.
+    ///
+    /// Native rules do not run, because there is no script. Returns `None` if no language plugin
+    /// parses the file.
+    ///
+    /// The directives of markup comments are returned as [`Linter::run_with_disable_directives`]
+    /// returns the directives of files with more than one section.
+    pub fn run_language_file_without_scripts(
+        &self,
+        path: &Path,
+        source_text: &str,
+        rule_timing_store: Option<&RuleTimingStore>,
+    ) -> Option<(Vec<Message>, Option<DisableDirectives>)> {
+        let ResolvedLinterState { external_rules, config, .. } = self.config.resolve(path);
+        let (language_file, error) = self.lint_with_language_plugin(
+            path,
+            Some(source_text),
+            &external_rules,
+            &config,
+            rule_timing_store,
+        );
+        if language_file.is_none() && error.is_none() {
+            return None;
+        }
+        let markup_directives = language_file.as_ref().and_then(|file| {
+            file.markup_directives(source_text, self.respect_eslint_disable_directives())
+        });
+        let mut messages: Vec<Message> = language_file
+            .into_iter()
+            .flat_map(|language_file| language_file.diagnostics)
+            .filter(|(message, rule_names)| {
+                !markup_directives
+                    .as_ref()
+                    .is_some_and(|directives| directives.contains_any(rule_names, message.span))
+            })
+            .map(|(message, _rule_names)| message)
+            .collect();
+        messages.extend(error);
+
+        if self.options.type_aware_partial_loader_files {
+            return Some((messages, markup_directives));
+        }
+        if let Some(severity) = self.options.report_unused_directive
+            && severity.is_warn_deny()
+            && let Some(markup_directives) = &markup_directives
+        {
+            messages.extend(create_unused_directives_messages(markup_directives, severity, None));
+        }
+        Some((messages, None))
+    }
+
+    /// Run the JS plugin rules of a file on the syntax tree of its language plugin.
+    ///
+    /// Returns the result if a language plugin parsed the file. Also returns an error message if more
+    /// than one language plugin matches the file. Then the file is linted without a language plugin.
+    fn lint_with_language_plugin(
+        &self,
+        path: &Path,
+        source_text: Option<&str>,
+        external_rules: &[(ExternalRuleId, ExternalOptionsId, AllowWarnDeny)],
+        config: &LintConfig,
+        rule_timing_store: Option<&RuleTimingStore>,
+    ) -> (Option<language_file::LanguageFileResult>, Option<Message>) {
+        let Some(source_text) = source_text else { return (None, None) };
+        if self.external_linter.as_ref().is_none_or(|linter| linter.language_plugins.is_none()) {
+            return (None, None);
+        }
+        match self.config.resolve_language_plugin(path) {
+            LanguagePluginMatch::None => (None, None),
+            LanguagePluginMatch::One(binding) => (
+                self.lint_language_file(
+                    path,
+                    source_text,
+                    binding,
+                    external_rules,
+                    config,
+                    self.options.fix,
+                    rule_timing_store,
+                ),
+                None,
+            ),
+            LanguagePluginMatch::Conflict(names) => {
+                let names = names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>();
+                let message = format!(
+                    "More than one language plugin matches this file: {}.\nFile path: {}\nUse `pattern` in `languagePlugins` to select the files of each plugin.",
+                    names.join(", "),
+                    path.to_string_lossy(),
+                );
+                (None, Some(Message::new(OxcDiagnostic::error(message), PossibleFixes::None)))
+            }
+        }
     }
 
     #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
@@ -896,10 +1105,10 @@ impl Linter {
                     let (plugin_name, rule_name) =
                         self.config.resolve_plugin_rule_names(external_rule_id);
 
-                    if ctx_host
-                        .disable_directives()
-                        .contains(&format!("{plugin_name}/{rule_name}"), span)
-                    {
+                    // A directive can name the rule with the alias of its plugin, or with the
+                    // plugin's own name (`vue/no-v-html` for `vuejs/no-v-html`)
+                    let directive_rule_names = self.config.directive_rule_names(external_rule_id);
+                    if ctx_host.disable_directives().contains_any(&directive_rule_names, span) {
                         continue;
                     }
 
@@ -950,13 +1159,19 @@ impl Linter {
                         PossibleFixes::from(fix)
                     };
 
-                    ctx_host.push_diagnostic(Message::new(
-                        OxcDiagnostic::error(diagnostic.message)
-                            .with_label(span)
-                            .with_error_code(plugin_name.to_string(), rule_name.to_string())
-                            .with_severity(severity.into()),
-                        possible_fixes,
-                    ));
+                    // The ignore fixes use the plugin's own name, which comes last
+                    let directive_rule_name =
+                        directive_rule_names.last().expect("a rule has at least one name");
+                    ctx_host.push_external_rule_diagnostic(
+                        Message::new(
+                            OxcDiagnostic::error(diagnostic.message)
+                                .with_label(span)
+                                .with_error_code(plugin_name.to_string(), rule_name.to_string())
+                                .with_severity(severity.into()),
+                            possible_fixes,
+                        ),
+                        directive_rule_name,
+                    );
                 }
             }
             Err(LintFileFailure { message: error, timings }) => {
@@ -1022,4 +1237,27 @@ impl Linter {
     fn duration_from_millis(duration_ms: f64) -> Option<Duration> {
         Duration::try_from_secs_f64(duration_ms / 1000.0).ok()
     }
+}
+
+/// Get the uses of top-level script variables in the markup of a file.
+///
+/// In Astro files, the markup can use only the variables of the frontmatter, which is the first
+/// section. `<script>` tags are client scripts. So without a frontmatter, no section gets markup uses.
+fn markup_uses_of_file(
+    path: &Path,
+    source_text: Option<&str>,
+    context_sub_hosts: &[ContextSubHost<'_>],
+    references: &[external_linter::MarkupReference],
+) -> MarkupUses {
+    if path.extension().is_none_or(|ext| ext != "astro") {
+        return MarkupUses::new(references, false);
+    }
+    let has_frontmatter =
+        source_text.zip(context_sub_hosts.first()).is_some_and(|(text, sub_host)| {
+            let offset = sub_host.source_text_offset() as usize;
+            text.get(..offset)
+                .and_then(|before| before.strip_suffix("---"))
+                .is_some_and(|before| before.trim_start_matches('\u{feff}').trim().is_empty())
+        });
+    MarkupUses::new(if has_frontmatter { references } else { &[] }, true)
 }
