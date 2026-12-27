@@ -121,6 +121,13 @@ The final lint parse always supplies the configured typed parser, including
 comments, tokens and both node maps. With allowJs, JavaScript components
 use JavaScript source files from the start, including scriptless templates.
 
+The program resolves ordinary modules and declarations first. For
+unresolved imports it follows TypeScript's arbitrary extension probes
+for X.d.svelte.ts back to the actual X.svelte source in the program. This
+preserves typed module exports and contextual prop types in consumers.
+Ambient wildcard declarations alone can otherwise turn these into any.
+Only components included in the selected project are candidates.
+
 For a closed project the optional snapshot.js launcher reuses a successful
 clean report. Run from the project root, passing every lint target by
 name and a JSON config with no extends. For example

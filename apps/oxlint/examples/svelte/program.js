@@ -35,6 +35,42 @@ export function prepare(file, text, parserOptions) {
   return { text, prepared, code, isJavaScript: prepared?.isJavaScript };
 }
 
+// Resolve ordinary TypeScript modules and explicit declarations first.
+// For unresolved imports, let TS probe its arbitrary-extension declaration
+// path. A fake .svelte.ts path could also match an import of .svelte.js.
+// Reuse the real project SourceFile for the result, including self imports.
+function resolveComponents(host, project) {
+  const name = host.getCanonicalFileName;
+  const components = new Map(
+    project.fileNames
+      .filter((f) => f.endsWith(".svelte"))
+      .map((f) => [name(f.replace(/\.svelte$/, ".d.svelte.ts")), f]),
+  );
+  const cache = () =>
+    ts.createModuleResolutionCache(host.getCurrentDirectory(), name, project.options);
+  const normal = cache();
+  const virtual = cache();
+  const overlay = Object.create(host);
+  overlay.fileExists = (path) => components.has(name(path)) || host.fileExists(path);
+  host.getModuleResolutionCache = () => normal;
+  host.resolveModuleNameLiterals = (literals, file, redirect, options, source) =>
+    literals.map((literal) => {
+      const mode = ts.getModeForUsageLocation(source, literal, options);
+      const lookup = (fs, cache) =>
+        ts.resolveModuleName(literal.text, file, options, fs, cache, redirect, mode);
+      const real = lookup(host, normal);
+      if (real.resolvedModule) return real;
+      const probe = lookup(overlay, virtual);
+      const target = probe.resolvedModule;
+      const component = target && components.get(name(target.resolvedFileName));
+      if (!component) return real;
+      return {
+        ...probe,
+        resolvedModule: { ...target, resolvedFileName: component, extension: ts.Extension.Ts },
+      };
+    });
+}
+
 function build(config, parserOptions) {
   const host = ts.createCompilerHost({});
   const read = ts.readConfigFile(config, ts.sys.readFile);
@@ -77,6 +113,7 @@ function build(config, parserOptions) {
     if (prepared) pending.set(snapshot, { text, prepared });
     return snapshot;
   };
+  resolveComponents(compiler, parsed);
   const program = ts.createProgram({
     rootNames: parsed.fileNames,
     options,

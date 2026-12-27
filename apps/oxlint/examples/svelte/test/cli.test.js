@@ -52,6 +52,7 @@ function fixture(t, files, rules, typed = false, mapped = false, settings = {}) 
     }),
   );
   return {
+    put,
     read: (file) => readFileSync(join(cwd, file), "utf8"),
     run(...args) {
       const result = spawnSync(
@@ -575,4 +576,93 @@ test("shared project retains JSDoc, template-only promises and typed script span
       ["Mixed.svelte", "checks(no-unsafe-assignment)", 'value: number = JSON.parse("1")'],
     ],
   );
+});
+
+test("component imports supply callable exports and contextual props", (t) => {
+  const files = {
+    "Child.svelte":
+      '<script module lang="ts">export const save = async () => 1;</script>\n' +
+      '<script lang="ts">let {action, format}: {action:{run:()=>void}, format:(value:string)=>string} = $props();</script>{format("ok")}',
+    "JS.svelte":
+      '<script module>/** @type {(input: string) => Promise<number>} */ export const launch = JSON.parse("null");</script>',
+    "Use.svelte":
+      '<script lang="ts">\n' +
+      'import Child, { save } from "./Child.svelte";\n' +
+      'import { launch } from "./JS.svelte";\n' +
+      "const maybe = (): void | Promise<number> => Math.random() ? save() : undefined;\n" +
+      'save(); launch("1");\n' +
+      "</script>😀\n" +
+      "<Child action={{ run: () => save() }} format={value => value as string}/>\n" +
+      "<Child action={{ run: maybe }} format={value => value}/>\n" +
+      "<Child action={{ run: () => void save() }} format={value => value.toUpperCase()}/>",
+  };
+  const f = fixture(
+    t,
+    files,
+    {
+      "checks/no-floating-promises": "error",
+      "checks/no-misused-promises": "error",
+      "checks/no-unnecessary-type-assertion": "error",
+    },
+    "program",
+  );
+  const reports = f.run();
+  assert.deepEqual(
+    reports
+      .map((d) => {
+        const { offset, length, line } = d.labels[0].span;
+        return [
+          d.filename,
+          d.code,
+          line,
+          Buffer.from(files[d.filename])
+            .subarray(offset, offset + length)
+            .toString(),
+        ];
+      })
+      .sort(),
+    [
+      ["Use.svelte", "checks(no-floating-promises)", 5, "save();"],
+      ["Use.svelte", "checks(no-floating-promises)", 5, 'launch("1");'],
+      ["Use.svelte", "checks(no-misused-promises)", 7, "run: "],
+      ["Use.svelte", "checks(no-misused-promises)", 8, "maybe"],
+      ["Use.svelte", "checks(no-unnecessary-type-assertion)", 7, "value as string"],
+    ].sort(),
+  );
+});
+
+test("declarations and real rune modules take precedence over components", (t) => {
+  const f = fixture(
+    t,
+    {
+      "Child.svelte": '<script module lang="ts">export const save = async () => 1;</script>',
+      "Use.svelte": '<script lang="ts">import { save } from "./Child.svelte"; save();</script>',
+    },
+    { "checks/no-floating-promises": "error" },
+    "program",
+  );
+  const floating = () => f.run().map((d) => [d.filename, d.code]);
+  assert.deepEqual(floating(), [["Use.svelte", "checks(no-floating-promises)"]]);
+  f.put("Child.svelte.d.ts", "export declare function save(): number;");
+  assert.deepEqual(floating(), []);
+  f.put("Child.svelte.ts", "export const save = async () => 1;");
+  assert.deepEqual(floating(), [["Use.svelte", "checks(no-floating-promises)"]]);
+});
+
+test("package aliases resolve Svelte components without capturing .svelte.js", (t) => {
+  const f = fixture(
+    t,
+    {
+      "Child.svelte": '<script module lang="ts">export const save = async () => 1;</script>',
+      "Use.svelte":
+        '<script lang="ts">import { save } from "#child"; import { save as other } from "./Child.svelte.js"; save(); other();</script>',
+    },
+    { "checks/no-floating-promises": "error" },
+    "program",
+  );
+  f.put("package.json", JSON.stringify({ imports: { "#child": "./Child.svelte" } }));
+  const issues = f.run();
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].code, "checks(no-floating-promises)");
+  assert.equal(issues[0].labels[0].span.offset, f.read("Use.svelte").indexOf("save();"));
 });

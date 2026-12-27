@@ -96,7 +96,11 @@ test("two jobs check all targets against the entire project and keep every findi
     }),
   );
   put("dep.ts", "export const save = () => 1;");
-  put("Page.svelte", '<script lang="ts">import {save} from "./dep"; save();</script><p>Hello</p>');
+  put("Child.svelte", '<script module lang="ts">export {save} from "./dep";</script>');
+  put(
+    "Page.svelte",
+    '<script lang="ts">import {save} from "./Child.svelte"; save();</script><p>Hello</p>',
+  );
   put("state.svelte.ts", "export const n=1;");
   const run = (jobs, status) => {
     const result = spawnSync(
@@ -112,13 +116,14 @@ test("two jobs check all targets against the entire project and keep every findi
         "--input",
         realpathSync(join(adapter, "node_modules")),
         "Page.svelte",
+        "Child.svelte",
         "state.svelte.ts",
       ],
       { cwd, encoding: "utf8" },
     );
     assert.equal(result.status, status, result.stderr + result.stdout);
     const report = JSON.parse(result.stdout);
-    assert.equal(report.number_of_files, 2);
+    assert.equal(report.number_of_files, 3);
     return report;
   };
   assert.equal(run(1, 0).cacheHit, undefined);
