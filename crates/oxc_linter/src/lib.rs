@@ -56,8 +56,8 @@ mod external_plugin_store;
 mod fixer;
 mod frameworks;
 mod globals;
-mod module_graph_scc;
 mod language_file;
+mod module_graph_scc;
 mod module_graph_visitor;
 mod module_record;
 mod options;
@@ -89,9 +89,9 @@ pub use crate::disable_directives::{
 };
 pub use crate::{
     config::{
-        Config, ConfigBuilderError, ConfigStore, ConfigStoreBuilder, ESLintRule, LintIgnoreMatcher,
+        Config, ConfigBuilderError, ConfigStore, ConfigStoreBuilder, ESLintRule,
+        LanguagePluginBinding, LanguagePluginEntry, LanguagePluginMatch, LintIgnoreMatcher,
         LintPlugins, OxlintOptions, Oxlintrc, ResolvedLinterState, RuleConfig,
-        LanguagePluginBinding, LanguagePluginEntry, LanguagePluginMatch,
     },
     context::{ContextSubHost, ContextSubHostOptions, LintContext},
     external_linter::{
@@ -435,7 +435,8 @@ impl Linter {
         });
 
         let mut host = ContextHost::new(path, context_sub_hosts, allocator, self.options, config)
-            .with_react_compiler_env_options(react_compiler_env_options).with_markup_uses(markup_uses);
+            .with_react_compiler_env_options(react_compiler_env_options)
+            .with_markup_uses(markup_uses);
         if self.options.fix.is_some() && !self.options.with_ignore_fixes {
             host.automatic_fix_rules = Some(std::sync::Arc::clone(&rules));
         }

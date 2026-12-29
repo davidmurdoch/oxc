@@ -2259,7 +2259,8 @@ mod test {
         use super::disabled_rules_in_content_mapped_file;
         use crate::rules::RULES;
 
-        assert!(disabled_rules_in_content_mapped_file(Path::new("App.svelte")).is_empty());
+        let disabled = disabled_rules_in_content_mapped_file(Path::new("App.svelte"));
+        assert!(disabled.is_empty(), "Svelte unexpectedly skipped {disabled:?}");
         for file in ["App.astro"] {
             let disabled = disabled_rules_in_content_mapped_file(Path::new(file));
             assert!(!disabled.is_empty(), "{file}");
