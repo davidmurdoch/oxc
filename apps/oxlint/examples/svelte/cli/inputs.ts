@@ -32,6 +32,8 @@ export function lintEnvironment() {
   const env = { ...process.env };
   delete env.CODEX_TOOL_CALL_ID;
   delete env.SHLVL;
+  // Bun sets _ to the launcher, which differs for bin and script entry points.
+  delete env._;
   delete env.npm_lifecycle_event;
   delete env.npm_lifecycle_script;
   delete env.BUN_INTERNAL_SCRIPTS_OF_COMMANDS;

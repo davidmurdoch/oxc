@@ -424,15 +424,18 @@ test("replay validates contents, generated types and symlink targets", async () 
   const original = {
     CODEX_TOOL_CALL_ID: process.env.CODEX_TOOL_CALL_ID,
     SHLVL: process.env.SHLVL,
+    _: process.env._,
     NODE_ENV: process.env.NODE_ENV,
   };
   try {
     process.env.CODEX_TOOL_CALL_ID = "another-lint-invocation";
     process.env.SHLVL = original.SHLVL === "2" ? "1" : "2";
+    process.env._ = "another-launcher";
     expect(await hash()).toEqual(baseline);
     const { env } = lintRuntime();
     expect(env.CODEX_TOOL_CALL_ID).toBeUndefined();
     expect(env.SHLVL).toBeUndefined();
+    expect(env._).toBeUndefined();
     process.env.NODE_ENV =
       original.NODE_ENV === "production" ? "development" : "production";
     const changed = await hash();
