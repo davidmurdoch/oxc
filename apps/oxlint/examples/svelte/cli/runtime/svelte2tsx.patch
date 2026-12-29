@@ -1,0 +1,22 @@
+diff --git a/dist/common.js b/dist/common.js
+--- a/dist/common.js
++++ b/dist/common.js
+@@ -8795,6 +8795,7 @@
+         const { exportClause } = node;
+         if (this.ts.isNamedExports(exportClause)) {
+             for (const ne of exportClause.elements) {
++                if (node.isTypeOnly || ne.isTypeOnly) continue;
+                 if (ne.propertyName) {
+                     this.addExport(ne.propertyName, false, ne.name, undefined, undefined, true);
+                 }
+diff --git a/dist/common.mjs b/dist/common.mjs
+--- a/dist/common.mjs
++++ b/dist/common.mjs
+@@ -8793,6 +8793,7 @@
+         const { exportClause } = node;
+         if (this.ts.isNamedExports(exportClause)) {
+             for (const ne of exportClause.elements) {
++                if (node.isTypeOnly || ne.isTypeOnly) continue;
+                 if (ne.propertyName) {
+                     this.addExport(ne.propertyName, false, ne.name, undefined, undefined, true);
+                 }

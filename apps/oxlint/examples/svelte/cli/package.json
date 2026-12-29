@@ -1,0 +1,19 @@
+{
+  "name": "@davidmurdoch/oxlint-svelte",
+  "version": "0.1.0-alpha.1",
+  "description": "Bun CLI for typed SvelteKit verification with Oxlint and TSRS",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "oxlint-svelte": "cli.ts"
+  },
+  "exports": {
+    "./config": "./config.ts",
+    "./cli": "./cli.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/davidmurdoch/oxc.git",
+    "directory": "apps/oxlint/examples/svelte/cli"
+  }
+}
