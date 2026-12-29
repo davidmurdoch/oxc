@@ -666,3 +666,38 @@ test("package aliases resolve Svelte components without capturing .svelte.js", (
   assert.equal(issues[0].code, "checks(no-floating-promises)");
   assert.equal(issues[0].labels[0].span.offset, f.read("Use.svelte").indexOf("save();"));
 });
+
+test("template expressions allow await and lint its operand", (t) => {
+  const f = fixture(
+    t,
+    {
+      "Await.svelte":
+        '<script lang="ts">const promise = Promise.resolve(1)</script>\n{const value = $derived(await promise == 1)}\n{value}',
+    },
+    { eqeqeq: "error" },
+  );
+  const reports = f.run();
+  assert.deepEqual(
+    reports.map((d) => d.code),
+    ["eslint(eqeqeq)"],
+  );
+  const { offset, length } = reports[0].labels[0].span;
+  assert.equal(f.read("Await.svelte").slice(offset, offset + length), "==");
+});
+
+test("script generics count as external type references to imports", (t) => {
+  const f = fixture(
+    t,
+    {
+      "Generic.svelte":
+        '<script lang="ts" generics="T extends Base">import type { Base, Other } from "./types"; let { value }: { value: T } = $props();</script>{value}',
+    },
+    { "no-unused-vars": "error" },
+  );
+  const reports = f.run();
+  assert.deepEqual(
+    reports.map((d) => d.code),
+    ["eslint(no-unused-vars)"],
+  );
+  assert.match(reports[0].message, /Other/);
+});

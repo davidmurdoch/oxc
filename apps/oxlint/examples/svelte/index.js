@@ -15,7 +15,7 @@ function references({ ast, scopeManager }) {
   const module = scopeManager.scopes.find((scope) => scope.type === "module");
   const scripts = ast.body.filter((n) => n.type === "SvelteScriptElement");
   const section = ([start, end]) =>
-    scripts.find((node) => node.range[0] <= start && end <= node.range[1]);
+    scripts.find((node) => node.startTag.range[1] <= start && end <= node.range[1]);
   const moduleScript = scripts.find((node) =>
     node.startTag.attributes.some((attr) => attr.key?.name === "module"),
   );

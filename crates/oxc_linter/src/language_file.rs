@@ -211,7 +211,8 @@ impl Linter {
         for &span in ranges {
             allocator.reset();
             let text = span.source_text(source);
-            let source_type = SourceType::ts();
+            // These expressions run in module context, including top-level await.
+            let source_type = SourceType::ts().with_module(true);
             let builder = AstBuilder::new_fresh(&allocator);
             let Ok(expression) = Source::from_str(text, source_type, &allocator)
                 .parse_expression_with_node_ids(builder.counter())
