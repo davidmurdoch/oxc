@@ -20,6 +20,10 @@ pub struct NoFloatingPromisesConfig {
     pub allow_for_known_safe_promises: Vec<TypeOrValueSpecifier>,
     /// Check for thenable objects that are not necessarily Promises.
     pub check_thenables: bool,
+    /// Inspect nested optional chains for rejection handlers and, when
+    /// `ignoreVoid` is false, check `void` in any expression. Requires TSRS.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub check_nested: bool,
     /// Ignore immediately invoked function expressions (IIFEs).
     #[serde(rename = "ignoreIIFE")]
     pub ignore_iife: bool,
@@ -33,6 +37,7 @@ impl Default for NoFloatingPromisesConfig {
             allow_for_known_safe_calls: Vec::new(),
             allow_for_known_safe_promises: Vec::new(),
             check_thenables: false,
+            check_nested: false,
             ignore_iife: false,
             ignore_void: true,
         }
@@ -139,6 +144,7 @@ mod tests {
         assert_eq!(config["allowForKnownSafeCalls"], json!([]));
         assert_eq!(config["allowForKnownSafePromises"], json!([]));
         assert_eq!(config["checkThenables"], json!(false));
+        assert!(config.get("checkNested").is_none());
         assert_eq!(config["ignoreIIFE"], json!(false));
         assert_eq!(config["ignoreVoid"], json!(true));
     }
@@ -164,6 +170,7 @@ mod tests {
             "allowForKnownSafeCalls": [{"from": "package", "name": "bar", "package": "test-pkg"}],
             "allowForKnownSafePromises": [{"from": "lib", "name": "Promise"}],
             "checkThenables": true,
+            "checkNested": true,
             "ignoreIIFE": true,
             "ignoreVoid": false
         }]);
@@ -181,6 +188,7 @@ mod tests {
             json!([{"from": "lib", "name": "Promise"}])
         );
         assert_eq!(serialized["checkThenables"], json!(true));
+        assert_eq!(serialized["checkNested"], json!(true));
         assert_eq!(serialized["ignoreIIFE"], json!(true));
         assert_eq!(serialized["ignoreVoid"], json!(false));
     }
