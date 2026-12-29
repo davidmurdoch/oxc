@@ -1,11 +1,16 @@
+import { readFileSync } from "node:fs";
 // Loaded only by the two-job launcher, before the CLI starts.
 import { once } from "node:events";
 import { resolve } from "node:path";
 import ts from "typescript";
 import { parserOptions } from "./index.js";
-import { prepare, projections } from "./program.js";
+import { analysisLib, prepare, projections } from "./program.js";
 
 if (process.send) {
+  const config = process.argv.indexOf("-c");
+  if (config < 0) throw new Error("Expected an explicit config");
+  const { languagePlugins } = JSON.parse(readFileSync(process.argv[config + 1], "utf8"));
+  const lib = analysisLib(languagePlugins[0].options);
   const records = [];
   const start = process.argv.indexOf("--");
   if (start < 0) throw new Error("Expected explicit targets");
@@ -16,7 +21,7 @@ if (process.send) {
     if (text == null) throw new Error("Cannot read component: " + file);
     let entry;
     try {
-      entry = prepare(file, text, parserOptions(file));
+      entry = prepare(file, text, parserOptions(file), lib);
     } catch {
       // Let normal parsing report errors through the actual CLI.
       continue;

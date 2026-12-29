@@ -6,9 +6,9 @@ use napi_derive::napi;
 use oxc_allocator::{Allocator, fixed_size::RawTransferMetadata};
 use oxc_ast::ast::{Comment, CommentContent, CommentKind};
 use oxc_ast_visit::utf8_to_utf16::Utf8ToUtf16;
-use oxc_estree_tokens::update_tokens_as_js;
+use oxc_estree_tokens::{ESTreeTokenOptionsTS, to_estree_tokens_json, update_tokens_as_js};
 use oxc_napi::{
-    get_source_type,
+    NapiSource, convert_comments, get_source_type,
     raw_transfer::{self, RawTransferBuffer},
 };
 use oxc_parser::{ParseOptions, ParserReturn, Source, config::RuntimeParserConfig};
@@ -34,6 +34,69 @@ pub struct ParserOptions {
 
     /// Ignore non-fatal parsing errors
     pub ignore_non_fatal_errors: Option<bool>,
+}
+
+fn parse_with_tokens(
+    source: Source<'_>,
+    enable_ident_hashes: bool,
+    preserve_parens: bool,
+) -> ParserReturn<'_> {
+    // Parse with same options as linter.
+    // We use `RuntimeParserConfig` even though we always pass `true` here, to avoid compiling the parser twice.
+    // The linter itself uses `RuntimeParserConfig`.
+    source.parse_with_config(
+        ParseOptions {
+            parse_regular_expression: true,
+            allow_return_outside_function: true,
+            enable_ident_hashes,
+            preserve_parens,
+            ..ParseOptions::default()
+        },
+        RuntimeParserConfig::new(true),
+    )
+}
+
+/// Optional ESTree and lexical data for an embedded script, in UTF-16 code units.
+#[napi(object, object_from_js = false)]
+pub struct ScriptTokens {
+    pub program: Option<String>,
+    pub tokens: String,
+    pub comments: Vec<oxc_napi::Comment>,
+}
+
+/// Parse an embedded script using TypeScript-ESTree conventions.
+/// Return null for unsupported input so the host can use its own parser.
+#[napi]
+// N-API decodes the filename into an owned string.
+#[allow(clippy::needless_pass_by_value, clippy::allow_attributes)]
+pub fn script_tokens(
+    filename: String,
+    #[napi(ts_arg_type = "string")] mut text: NapiSource,
+    options: Option<ParserOptions>,
+    include_ast: Option<bool>,
+) -> Option<ScriptTokens> {
+    if text.as_str().starts_with('\u{feff}') {
+        return None;
+    }
+    let options = options.unwrap_or_default();
+    let source_type =
+        get_source_type(&filename, options.lang.as_deref(), options.source_type.as_deref());
+    let source = text.source(source_type);
+    let include_ast = include_ast.unwrap_or_default();
+    let ParserReturn { mut program, tokens, fatal_error, diagnostics, .. } =
+        parse_with_tokens(source, false, !include_ast);
+    if fatal_error || !diagnostics.is_empty() {
+        return None;
+    }
+    let text = program.source_text;
+    let converter = Utf8ToUtf16::new(text);
+    let tokens = to_estree_tokens_json(&tokens, &program, text, &converter, ESTreeTokenOptionsTS);
+    let comments = convert_comments(text, &program, &converter);
+    let program = include_ast.then(|| {
+        converter.convert_program(&mut program);
+        program.to_estree_json_with_fixes(true, true)
+    });
+    Some(ScriptTokens { program, tokens, comments })
 }
 
 /// Create a buffer for raw transfer, and return it as an `ArrayBuffer`.
@@ -186,19 +249,7 @@ fn parse_source(source: Source<'_>, options: &ParserOptions) -> RawTransferMetad
     let source_type = source.source_type();
     let allocator = source.allocator();
 
-    // Parse with same options as linter.
-    // We use `RuntimeParserConfig` even though we always pass `true` here, to avoid compiling the parser twice.
-    // The linter itself uses `RuntimeParserConfig`.
-    let parser_ret = source.parse_with_config(
-        ParseOptions {
-            parse_regular_expression: true,
-            allow_return_outside_function: true,
-            // Semantic analysis is skipped when non-fatal errors are ignored.
-            enable_ident_hashes: !ignore_non_fatal_errors,
-            ..ParseOptions::default()
-        },
-        RuntimeParserConfig::new(true),
-    );
+    let parser_ret = parse_with_tokens(source, !ignore_non_fatal_errors, true);
     let ParserReturn { program: parsed_program, diagnostics, mut tokens, fatal_error, .. } =
         parser_ret;
     let program = allocator.alloc(parsed_program);

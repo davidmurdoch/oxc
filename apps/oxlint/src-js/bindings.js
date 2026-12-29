@@ -716,7 +716,7 @@ if (!nativeBinding) {
   throw new Error(`Failed to load native binding`)
 }
 
-const { Severity, applyFixes, commitBuffer, createBuffer, lint, parseRawSync, rawTransferSupported } = nativeBinding
+const { Severity, applyFixes, commitBuffer, createBuffer, lint, parseRawSync, rawTransferSupported, scriptTokens } = nativeBinding
 export { Severity }
 export { applyFixes }
 export { commitBuffer }
@@ -724,4 +724,5 @@ export { createBuffer }
 export { lint }
 export { parseRawSync }
 export { rawTransferSupported }
+export { scriptTokens }
 export const __napiBindingTarget = __napiLoadedBindingTarget

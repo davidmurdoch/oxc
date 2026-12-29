@@ -43,7 +43,7 @@ function references({ ast, scopeManager }) {
       if (!owner) continue;
       const declaration = definition.name.range[0];
       definitions.set(owner, declaration);
-      const init = definition.node.init;
+      const { init } = definition.node;
       if (init?.type === "CallExpression" && init.callee.name === "$props") {
         uses.push({
           name: variable.name,
@@ -149,7 +149,7 @@ export default {
   parse(filePath, sourceText, options) {
     const settings = parserOptions(filePath);
     const parsed = options?.program
-      ? parseWithProgram(sourceText, settings, options.program)
+      ? parseWithProgram(sourceText, settings, options)
       : parseForESLint(sourceText, {
           ...settings,
           projectService: options?.projectService ?? false,

@@ -181,3 +181,16 @@ export type RawTransferBuffer = ArrayBuffer
 
 /** Returns `true` if raw transfer is supported on this platform. */
 export declare function rawTransferSupported(): boolean
+
+/**
+ * Parse an embedded script using TypeScript-ESTree conventions.
+ * Return null for unsupported input so the host can use its own parser.
+ */
+export declare function scriptTokens(filename: string, text: string, options?: ParserOptions | undefined | null, includeAst?: boolean | undefined | null): ScriptTokens | null
+
+/** Optional ESTree and lexical data for an embedded script, in UTF-16 code units. */
+export interface ScriptTokens {
+  program?: string
+  tokens: string
+  comments: Array<Comment>
+}

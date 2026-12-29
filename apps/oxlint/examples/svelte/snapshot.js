@@ -16,8 +16,8 @@ import { dirname, join, resolve, sep } from "node:path";
 import { availableParallelism, homedir } from "node:os";
 import { Worker } from "node:worker_threads";
 import { parseArgs } from "node:util";
-import { fork } from "node:child_process";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { lint } from "./jobs.js";
+import { fileURLToPath } from "node:url";
 
 const adapter = dirname(fileURLToPath(import.meta.url));
 const dist = resolve(adapter, "../../dist");
@@ -38,8 +38,9 @@ if (
   !values.config ||
   !files.length ||
   files.some((file) => file.startsWith("-") || !statSync(file).isFile())
-)
+) {
   throw new Error("Pass -c CONFIG and an explicit list of files");
+}
 const flags = ["--threads=2", "-c", values.config, "-f", "json"];
 for (const flag of ["type-aware", "run-external-code"]) if (values[flag]) flags.push("--" + flag);
 if (!["1", "2"].includes(values.jobs)) throw new Error("Use --jobs 1 or --jobs 2");
@@ -56,18 +57,21 @@ const invocation = JSON.stringify([
   env,
 ]);
 const roots = [cwd, adapter, dist, process.execPath, values.config, ...values.input];
-for (const key of ["TSRS_BINARY", "OXLINT_TSGOLINT_PATH"])
+for (const key of ["TSRS_BINARY", "OXLINT_TSGOLINT_PATH"]) {
   if (process.env[key]) roots.push(process.env[key]);
+}
 const cache = resolve(
   values.cache ??
     join(homedir(), ".cache", "oxlint-svelte", createHash("sha256").update(cwd).digest("hex")),
 );
 const within = (root, file) => root === file || file.startsWith(root + sep);
 const canon = roots.map((root) => realpathSync(root));
-if (canon.some((root) => within(root, cache)))
+if (canon.some((root) => within(root, cache))) {
   throw new Error("Store the result cache outside input trees");
-if (files.some((f) => !canon.some((root) => within(root, realpathSync(f)))))
+}
+if (files.some((f) => !canon.some((root) => within(root, realpathSync(f))))) {
   throw new Error("Input file outside the project and declared roots");
+}
 
 // The manifest records each canonical file once, in deterministic order.
 // Workers hash only contents. Bind the shard count and order to the key
@@ -105,8 +109,9 @@ async function fingerprint() {
         if (error.code === "ENOENT") return;
         throw error;
       }
-      if (!canon.some((root) => within(root, target)))
+      if (!canon.some((root) => within(root, target))) {
         throw new Error("Declare external symlink destination with --input: " + target);
+      }
       return;
     }
     if (kind.isDirectory()) {
@@ -135,8 +140,9 @@ for (const plugin of [...(config.jsPlugins ?? []), ...(config.languagePlugins ??
   const path = typeof plugin === "string" ? plugin : plugin.name;
   if (path.startsWith(".") || path.startsWith("/")) {
     const resolved = realpathSync(resolve(dirname(values.config), path));
-    if (!canon.some((root) => within(root, resolved)))
+    if (!canon.some((root) => within(root, resolved))) {
       throw new Error("Declare external plugin with --input: " + resolved);
+    }
   } else if (
     !canon.some((root) =>
       within(root, realpathSync(resolve(dirname(values.config), "node_modules", path))),
@@ -149,12 +155,14 @@ for (const plugin of [...(config.jsPlugins ?? []), ...(config.languagePlugins ??
   if (program) projects.push(program);
   for (const input of projects) {
     const path = realpathSync(input);
-    if (!canon.some((root) => within(root, path)))
+    if (!canon.some((root) => within(root, path))) {
       throw new Error("Undeclared project input: " + path);
+    }
   }
 }
-if (values["type-aware"] && (!process.env.TSRS_BINARY || !process.env.OXLINT_TSGOLINT_PATH))
+if (values["type-aware"] && (!process.env.TSRS_BINARY || !process.env.OXLINT_TSGOLINT_PATH)) {
   throw new Error("Pin TSRS_BINARY and OXLINT_TSGOLINT_PATH before caching typed lint");
+}
 // Only split file-local rules. Both processes still load the complete
 // immutable project. The caller must check custom rule behavior.
 if (
@@ -167,88 +175,8 @@ if (
     realpathSync(resolve(dirname(values.config), config.languagePlugins[0].name)) !==
       realpathSync(join(adapter, "index.js")) ||
     files.some((file) => !/\.svelte(?:\.[jt]s)?$/.test(file)))
-)
+) {
   throw new Error("Two jobs require a single JS typed Svelte project");
-
-function launch(paths) {
-  const execArgv = [...process.execArgv];
-  if (parallel) execArgv.push("--import", pathToFileURL(join(adapter, "prepare-job.js")).href);
-  const child = fork(cli, [...flags, "--", ...paths], {
-    execArgv,
-    silent: true,
-    serialization: "advanced",
-  });
-  child.stdin.end();
-  let stdout = "";
-  let stderr = false;
-  child.stdout.setEncoding("utf8").on("data", (chunk) => {
-    stdout += chunk;
-    if (stdout.length > 128 * 1024 * 1024) child.kill();
-  });
-  child.stderr.on("data", (chunk) => {
-    stderr = true;
-    process.stderr.write(chunk);
-  });
-  const report = new Promise((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", (status, signal) => {
-      if (status !== 0 && status !== 1)
-        return reject(new Error("Oxlint failed: " + (signal ?? status)));
-      resolve({ stdout, stderr, status });
-    });
-  });
-  return { child, report };
-}
-
-async function lint() {
-  if (!parallel) return launch(files).report;
-  const start = performance.now();
-  // Alternate in descending size order, balancing file count and bytes.
-  const groups = [[], []];
-  const entries = files.map((file) => ({ file, size: statSync(file).size }));
-  entries.sort((a, b) => b.size - a.size);
-  entries.forEach(({ file }, i) => groups[i % 2].push(file));
-  const jobs = groups.map(launch);
-  // Relay each immutable projection batch once, without putting sources
-  // on disk. A failed child must never strand the other waiting on IPC.
-  const batches = [];
-  for (const [i, { child }] of jobs.entries()) {
-    child.once("message", (batch) => {
-      batches[i] = batch;
-      if (batches[0] && batches[1]) {
-        for (const [j, worker] of jobs.entries()) worker.child.send(batches[1 - j]);
-        batches.length = 0;
-      }
-    });
-    child.once("exit", () => {
-      const peer = jobs[1 - i].child;
-      if (peer.connected) peer.disconnect();
-    });
-  }
-  const results = await Promise.all(jobs.map((job) => job.report));
-  const reports = results.map(({ stdout }) => JSON.parse(stdout));
-  if (
-    reports.some(
-      (r, i) =>
-        r.number_of_files !== groups[i].length ||
-        r.number_of_rules !== reports[0].number_of_rules ||
-        !Array.isArray(r.diagnostics),
-    )
-  ) {
-    throw new Error("Inconsistent Oxlint reports, retry with one job");
-  }
-  return {
-    status: Math.max(...results.map((r) => r.status)),
-    stderr: results.some((r) => r.stderr),
-    stdout:
-      JSON.stringify({
-        diagnostics: reports.flatMap((r) => r.diagnostics),
-        number_of_files: files.length,
-        number_of_rules: reports[0].number_of_rules,
-        threads_count: reports[0].threads_count + reports[1].threads_count,
-        start_time: (performance.now() - start) / 1000,
-      }) + "\n",
-  };
 }
 
 const before = await fingerprint();
@@ -263,9 +191,9 @@ if (
   saved.report?.number_of_files === files.length &&
   saved.report?.diagnostics?.length === 0
 ) {
-  console.log(JSON.stringify({ ...saved.report, cacheHit: true }));
+  process.stdout.write(JSON.stringify({ ...saved.report, cacheHit: true }) + "\n");
 } else {
-  const result = await lint();
+  const result = await lint(cli, flags, files, parallel);
   process.stdout.write(result.stdout);
   process.exitCode = result.status ?? 1;
   if (result.status === 0 && !result.stderr) {

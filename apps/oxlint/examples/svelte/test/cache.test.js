@@ -79,6 +79,7 @@ test("two jobs check all targets against the entire project and keep every findi
       compilerOptions: {
         strict: true,
         target: "esnext",
+        lib: ["esnext"],
         module: "esnext",
         types: [],
         skipLibCheck: true,
@@ -89,7 +90,12 @@ test("two jobs check all targets against the entire project and keep every findi
   put(
     "lint.json",
     JSON.stringify({
-      languagePlugins: [{ name: join(adapter, "index.js"), options: { program: "tsconfig.json" } }],
+      languagePlugins: [
+        {
+          name: join(adapter, "index.js"),
+          options: { program: "tsconfig.json", reuseAnalysis: true },
+        },
+      ],
       jsPlugins: [join(adapter, "checks.js")],
       categories: { correctness: "off" },
       rules: { "checks/no-floating-promises": "error", "no-debugger": "error" },

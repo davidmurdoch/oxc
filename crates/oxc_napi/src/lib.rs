@@ -27,9 +27,32 @@ pub fn convert_utf8_to_utf16(
     let span_converter = Utf8ToUtf16::new(source_text);
     span_converter.convert_program(program);
 
-    // Convert comments
+    let comments = convert_comments(source_text, program, &span_converter);
+
+    // Convert spans in module record to UTF-16
+    span_converter.convert_module_record(module_record);
+
+    // Convert spans in errors to UTF-16
+    if let Some(mut converter) = span_converter.converter() {
+        for error in errors {
+            for label in &mut error.labels {
+                converter.convert_offset(&mut label.start);
+                converter.convert_offset(&mut label.end);
+            }
+        }
+    }
+
+    comments
+}
+
+/// Collect comments with UTF-16 ranges without visiting the whole syntax tree.
+pub fn convert_comments(
+    source_text: &str,
+    program: &Program,
+    span_converter: &Utf8ToUtf16,
+) -> Vec<Comment> {
     let mut offset_converter = span_converter.converter();
-    let comments = program
+    program
         .comments
         .iter()
         .map(|comment| {
@@ -52,22 +75,7 @@ pub fn convert_utf8_to_utf16(
                 end: span.end,
             }
         })
-        .collect::<Vec<_>>();
-
-    // Convert spans in module record to UTF-16
-    span_converter.convert_module_record(module_record);
-
-    // Convert spans in errors to UTF-16
-    if let Some(mut converter) = span_converter.converter() {
-        for error in errors {
-            for label in &mut error.labels {
-                converter.convert_offset(&mut label.start);
-                converter.convert_offset(&mut label.end);
-            }
-        }
-    }
-
-    comments
+        .collect()
 }
 
 pub fn get_source_type(

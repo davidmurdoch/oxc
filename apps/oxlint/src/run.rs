@@ -361,7 +361,7 @@ async fn lint_impl(args: Vec<String>, callbacks: JsCallbacks) -> CliRunResult {
 }
 
 #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
-pub use crate::js_plugins::parse::{commit_buffer, create_buffer, parse_raw_sync};
+pub use crate::js_plugins::parse::{commit_buffer, create_buffer, parse_raw_sync, script_tokens};
 
 /// Returns `true` if raw transfer is supported on this platform.
 #[napi]
